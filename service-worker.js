@@ -1,12 +1,12 @@
-const CACHE_NAME = 'daylight-club-shell-v13';
+const CACHE_NAME = 'daylight-club-shell-v16';
 const APP_SHELL = [
   './',
   './index.html',
   './HTML.html',
-  './styles.css?v=13',
-  './script.js?v=13',
-  './supabase-config.js?v=13',
-  './manifest.webmanifest?v=13',
+  './styles.css?v=16',
+  './script.js?v=16',
+  './supabase-config.js?v=15',
+  './manifest.webmanifest?v=15',
   './daylight-logo.png'
 ];
 
