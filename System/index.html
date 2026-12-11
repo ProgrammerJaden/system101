@@ -8,12 +8,12 @@
   <title>System101 by Daylight Club</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
-  <link rel="manifest" href="./manifest.webmanifest?v=31">
-  <link rel="icon" href="./daylight-logo.png?v=31" type="image/png">
-  <link rel="stylesheet" href="styles.css?v=31">
+  <link rel="manifest" href="./manifest.webmanifest?v=32">
+  <link rel="icon" href="./daylight-logo.png?v=32" type="image/png">
+  <link rel="stylesheet" href="styles.css?v=32">
   <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" onload="window.dispatchEvent(new Event('supabase-client-ready'))" onerror="window.dispatchEvent(new Event('supabase-client-unavailable'))"></script>
-  <script src="supabase-config.js?v=31"></script>
-  <script type="module" src="script.js?v=31"></script>
+  <script src="supabase-config.js?v=32"></script>
+  <script type="module" src="script.js?v=32"></script>
  </head>
 <body>
   <section id="auth-panel" class="auth-panel" aria-labelledby="auth-title">
@@ -40,16 +40,19 @@
   <main id="app-panel" class="shell app-layout" hidden>
     <aside class="app-sidebar" aria-label="System101 by Daylight Club sidebar">
       <a class="brand-lockup" href="#today-page" aria-label="System101 by Daylight Club home">
-        <img class="brand-mark" src="./daylight-logo.png?v=30" alt="">
+        <img class="brand-mark" src="./daylight-logo.png?v=32" alt="">
         <span class="brand-copy"><strong>System101</strong><span>by Daylight Club</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
-        <button type="button" data-page="today">Today</button>
-        <button type="button" data-page="tasks">Tasks</button>
-        <button type="button" data-page="habits">Habits</button>
-        <button type="button" data-page="calendar">Calendar</button>
-        <button type="button" data-page="inventory">Things</button>
-        <button type="button" data-page="finance">Money</button>
+        <a href="#today-page" data-page="today">Today</a>
+        <a href="#status-page" data-page="status">Status</a>
+        <a href="#tasks-page" data-page="tasks">Tasks</a>
+        <a href="#habits-page" data-page="habits">Habits</a>
+        <a href="#calendar-page" data-page="calendar">Calendar</a>
+        <a href="#diary-page" data-page="diary">Diary</a>
+        <a href="#inventory-page" data-page="inventory">Things</a>
+        <a href="#notes-page" data-page="notes">Notes</a>
+        <a href="#finance-page" data-page="finance">Finance</a>
         <a href="#journal-page" data-page="journal">Journal</a>
       </nav>
       <a class="sidebar-settings" href="./settings.html">⚙ Settings</a>

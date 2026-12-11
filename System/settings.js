@@ -457,7 +457,7 @@ import { setThemeColor } from './modules/shared-utils.js';
   });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./service-worker.js?v=30')
+      navigator.serviceWorker.register('./service-worker.js?v=32')
         .catch(error => console.warn('Could not register the app service worker:', error));
     });
   }

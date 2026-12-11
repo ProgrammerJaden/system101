@@ -1,4 +1,4 @@
-const APP_VERSION = '31';
+const APP_VERSION = '32';
 const CACHE_NAME = `daylight-club-shell-v${APP_VERSION}`;
 const APP_SHELL = [
   './',

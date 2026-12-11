@@ -629,9 +629,8 @@ const APPEARANCE_KEY = 'daylight-club-appearance';
       )[0];
       if (currentSection) {
         const pageId = currentSection.target.id.replace('-page', '');
-        const navPageId = ['status', 'diary', 'notes'].includes(pageId) ? 'journal' : pageId;
         document.querySelectorAll('.main-nav [data-page]').forEach(button => {
-          button.classList.toggle('active', button.dataset.page === navPageId);
+          button.classList.toggle('active', button.dataset.page === pageId);
         });
       }
     }, { rootMargin: '-15% 0px -65% 0px' });
@@ -3324,7 +3323,7 @@ const APPEARANCE_KEY = 'daylight-club-appearance';
   function initializePwa() {
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./service-worker.js?v=30')
+        navigator.serviceWorker.register('./service-worker.js?v=32')
           .catch(error => console.warn('Could not register the app service worker:', error));
       });
     }
