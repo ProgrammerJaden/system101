@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Daylight Club</title>
+  <link rel="manifest" href="./manifest.webmanifest?v=16">
+  <link rel="icon" href="./daylight-logo.png?v=16" type="image/png">
+  <link rel="stylesheet" href="styles.css?v=16">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabase-config.js?v=16"></script>
+  <script src="script.js?v=16" defer></script>
+ </head>
+<body>
+  <section id="auth-panel" class="auth-panel" aria-labelledby="auth-title">
+    <div class="auth-content">
+      <p class="eyebrow">DAYLIGHT CLUB</p>
+      <!-- Trigger fresh GitHub Pages deployment -->
+      <h1 id="auth-title">Make today yours.</h1>
+      <p class="muted">A little more room for the things that matter.</p>
+      <form id="authForm">
+        <label for="email">Email address</label>
+        <input id="email" type="email" autocomplete="email" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <label class="remember-option"><input id="rememberMe" type="checkbox" checked> Remember me on this device</label>
+        <div class="auth-actions">
+          <button id="signInButton" type="submit">Sign in</button>
+          <button id="signUpButton" type="button">Create account</button>
+        </div>
+      </form>
+      <p id="authMessage" class="auth-message" role="status" aria-live="polite"></p>
+      <button id="authSignOutButton" class="secondary-button" type="button" hidden>Sign out</button>
+    </div>
+  </section>
+
+  <main id="app-panel" class="shell" hidden>
+    <header>
+      <div class="brand">
+        <div class="brand-lockup"><img class="brand-mark" src="./daylight-logo.png" alt="101 logo"><div><h1>Daylight Club</h1><p class="muted">Make room for the things that matter.</p></div></div>
+        <div class="account-tools">
+          <div id="todayLabel" class="muted"></div>
+          <span id="profileAvatar" class="profile-avatar" role="img" aria-label="Profile picture">
+            <img id="profileAvatarImage" alt="" hidden>
+            <span id="profileInitials" aria-hidden="true">D</span>
+          </span>
+          <details id="settingsMenu" class="settings-menu">
+            <summary aria-label="Open appearance settings"><span aria-hidden="true">⚙</span> Settings</summary>
+            <div class="settings-panel">
+              <h2>Themes</h2>
+              <label for="themeSelect">Color palette</label>
+              <select id="themeSelect">
+                <option value="paper">Sunny paper</option>
+                <option value="garden">Garden notes</option>
+                <option value="night">After hours</option>
+              </select>
+              <label for="fontSelect">Reading font</label>
+              <select id="fontSelect">
+                <option value="friendly">Friendly</option>
+                <option value="classic">Classic</option>
+                <option value="typewriter">Typewriter</option>
+              </select>
+              <label for="textSize">Text size <output id="textSizeValue" for="textSize">16 px</output></label>
+              <input id="textSize" type="range" min="14" max="20" step="1" value="16">
+              <button id="installAppButton" class="settings-install" type="button" hidden>Install app</button>
+              <button id="signOutButton" class="settings-sign-out" type="button">Sign out</button>
+            </div>
+          </details>
+        </div>
+      </div>
+    </header>
+    <nav class="main-nav" aria-label="Main navigation">
+        <button data-page="today">Today</button><button data-page="status">Status</button><button data-page="tasks">Tasks</button><button data-page="habits">Habits</button><button data-page="calendar">Calendar</button><button data-page="diary">Diary</button><button data-page="inventory">Things</button><button data-page="notes">Notes</button>
+    </nav>
+
+    <section id="today-page" class="page"><div class="grid today-grid">
+      <article class="card span-12 today-welcome"><p class="eyebrow">YOUR DAY, AT A GLANCE</p><h2 id="todayGreeting">Good day</h2><p id="todayOverview" class="muted"></p><div class="today-metrics"><div><strong id="todayTaskCount">0</strong><span>open today</span></div><div><strong id="overdueTaskCount">0</strong><span>overdue</span></div><div><strong id="todayEventCount">0</strong><span>events today</span></div></div></article>
+      <article class="card span-6"><h2>Today's priorities</h2><ul id="quickTasks" class="list"></ul><button data-page="tasks">Open task manager →</button><div class="today-events"><h3>Today's events</h3><ul id="todayEvents" class="list"></ul><button data-page="calendar">Open calendar →</button></div></article>
+      <article class="card span-6"><h2>Overdue</h2><ul id="overdueTasks" class="list"></ul></article>
+      <article class="card span-8"><h2>Coming up</h2><p class="muted">Tasks and events over the next seven days.</p><ul id="upcomingItems" class="list"></ul><button data-page="calendar">Open calendar →</button></article>
+      <article class="card span-4"><h2>Progress</h2><p class="muted">Completed tasks</p><strong id="taskSummary" class="task-summary">0/0</strong><div class="bar"><i id="taskBar"></i></div><div class="level-progress"><div><strong id="levelLabel">Level 1 · Rank D</strong><span id="xpLabel" class="muted">0 / 60 XP</span></div><div class="bar xp-bar"><i id="xpBar"></i></div></div></article>
+      <article class="card span-12 pomodoro-card">
+        <div class="toolbar"><div><h2>Pomodoro timer</h2><p id="pomodoroMode" class="muted">Focus session</p></div></div>
+        <output id="pomodoroTime" class="pomodoro-time" aria-label="Time remaining">25:00</output>
+        <p id="pomodoroStatus" class="pomodoro-status muted" role="status" aria-live="polite">Ready when you are.</p>
+        <div class="pomodoro-controls">
+          <button id="pomodoroToggle" type="button">Start focus</button>
+          <button id="pomodoroReset" type="button">Reset</button>
+          <button id="pomodoroSwitch" type="button">Switch to break</button>
+          <button id="pomodoroStopSound" class="danger" type="button" hidden>Stop sound</button>
+        </div>
+        <div class="pomodoro-settings">
+          <div><label for="pomodoroFocusMinutes">Focus (minutes)</label><input id="pomodoroFocusMinutes" type="number" min="1" max="180" step="1" inputmode="numeric" required></div>
+          <div><label for="pomodoroBreakMinutes">Break (minutes)</label><input id="pomodoroBreakMinutes" type="number" min="1" max="180" step="1" inputmode="numeric" required></div>
+        </div>
+      </article>
+    </div></section>
+
+    <section id="status-page" class="page"><div class="grid">
+      <article class="card span-12"><h2>Profile</h2><div class="profile-grid"><div><label for="name">Name</label><input id="name" data-save="name" value="Jaden"></div><div><label for="level">Level</label><input id="level" data-save="level" value="1"></div><div><label for="title">Title</label><input id="title" data-save="title" value="Dr"></div><div><label for="rank">Rank</label><input id="rank" data-save="rank" value="D"></div></div><p><label for="motto">Motto</label><textarea id="motto" data-save="motto">I do my best no matter what.</textarea></p></article>
+      <article class="card span-6"><h2>Skills & Stats</h2><div class="add-row"><input id="skillInput" placeholder="Add a skill" aria-label="Skill name"><button id="addSkill">Add skill</button></div><ul id="skillList" class="skill-list"></ul><h3 class="stats-heading">Stat points</h3><div id="stats"></div><p class="muted">Complete tasks with a reward stat to grow it.</p></article>
+      <article class="card span-6"><h2>SWOT Analysis</h2><div class="swot"><div><h3>Strengths</h3><ul id="strengths-list" contenteditable="true"><li>Curiosity</li><li>Persistence</li></ul></div><div><h3>Weaknesses</h3><ul id="weaknesses-list" contenteditable="true"><li>Distractions</li><li>Inconsistent routines</li></ul></div><div><h3>Opportunities</h3><ul id="opportunities-list" contenteditable="true"><li>Build useful projects</li><li>Learn consistently</li></ul></div><div><h3>Threats</h3><ul id="threats-list" contenteditable="true"><li>Burnout</li><li>Overcommitting</li></ul></div></div></article>
+    </div></section>
+
+    <section id="tasks-page" class="page"><div class="card"><div class="toolbar"><div><h2>Tasks</h2><div class="muted">Plan actions and mark them complete.</div></div><button class="danger" id="clearCompleted">Clear completed</button></div><div class="task-filters" role="group" aria-label="Filter tasks"><button type="button" data-task-filter="all" aria-pressed="true">All</button><button type="button" data-task-filter="today" aria-pressed="false">Today</button><button type="button" data-task-filter="upcoming" aria-pressed="false">Upcoming</button><button type="button" data-task-filter="completed" aria-pressed="false">Completed</button></div><div class="add-row task-create"><input id="taskInput" placeholder="Add a task…" aria-label="Task name"><input id="taskDate" type="date" aria-label="Due date"><input id="taskTime" type="time" aria-label="Task time"><select id="taskPriority" aria-label="Priority"><option>Low</option><option selected>Medium</option><option>High</option></select><input id="taskCategory" list="taskCategories" placeholder="Category name (optional)" aria-label="Task category"><datalist id="taskCategories"></datalist><select id="taskRepeat" aria-label="Repeat task"><option value="none">Does not repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekends">Weekends</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="custom">Custom interval</option></select><div id="taskCustomRepeat" class="task-custom-repeat" hidden><label for="taskRepeatInterval">Every</label><input id="taskRepeatInterval" type="number" min="1" max="365" step="1" value="1" aria-label="Repeat interval"><select id="taskRepeatUnit" aria-label="Repeat interval unit"><option value="days">Days</option><option value="weeks">Weeks</option><option value="months">Months</option></select></div><select id="taskStat" aria-label="Reward stat"><option value="">No stat</option><option>Physical</option><option>Mental</option><option>Social</option><option>Financial</option><option>Spiritual</option></select><textarea id="taskNotes" placeholder="Notes (optional)" aria-label="Task notes"></textarea><button id="addTask">Add task</button></div><ul id="taskList" class="list task-list"></ul></div></section>
+
+    <section id="habits-page" class="page"><div class="grid habits-grid">
+      <article class="card span-12"><div class="toolbar"><div><h2>Habits & routines</h2><p class="muted">Choose a weekly goal that fits your life. Missed days never reset your progress.</p></div></div><form id="habitForm" class="add-row habit-create"><input id="habitName" placeholder="e.g. Read, stretch, or take a walk" aria-label="Habit name" required maxlength="80"><label for="habitWeeklyTarget">Weekly goal<select id="habitWeeklyTarget"><option value="1">1 time</option><option value="2">2 times</option><option value="3" selected>3 times</option><option value="4">4 times</option><option value="5">5 times</option><option value="6">6 times</option><option value="7">7 times</option></select></label><button type="submit">Add habit</button></form></article>
+      <article class="card span-12"><div class="toolbar"><div><h2>This week's rhythm</h2><p id="habitWeekLabel" class="muted"></p></div><strong id="habitWeekSummary"></strong></div><div id="habitWeekChart" class="habit-week-chart" role="group" aria-label="Daily habit check-ins this week"></div></article>
+      <article class="card span-12"><h2>Your habits</h2><p class="muted">Check in on any day this week. You can log past days; future days stay locked until they arrive.</p><ul id="habitList" class="habit-list"></ul></article>
+    </div></section>
+
+    <section id="calendar-page" class="page"><div class="card"><div class="calendar-head"><button class="icon" id="prevMonth" aria-label="Previous month">←</button><h2 id="monthLabel" style="margin:0"></h2><button class="icon" id="nextMonth" aria-label="Next month">→</button></div><div id="calendarGrid" class="calendar-grid"></div><div class="add-row"><input id="eventInput" placeholder="Add event to selected date…"><button id="addEvent">Add event</button></div><p class="muted" id="selectedDateLabel"></p><p class="diary-calendar-status" id="diaryCalendarStatus" aria-live="polite"></p><ul id="eventList" class="list"></ul></div></section>
+
+    <section id="diary-page" class="page"><div class="card diary-card"><div class="toolbar"><div><h2>Daily diary</h2><p class="muted">A moment to check in with yourself.</p></div><span id="diaryDateLabel" class="muted"></span></div><form id="diaryForm"><div class="diary-fields"><div><label for="diaryDate">Date</label><input id="diaryDate" type="date" required></div><div><label for="diaryFeeling">How are you feeling?</label><select id="diaryFeeling" required><option value="">Choose a feeling</option><option>Happy</option><option>Calm</option><option>Hopeful</option><option>Focused</option><option>Tired</option><option>Stressed</option><option>Sad</option><option>Other</option></select></div></div><label for="diaryEntry">What did you do today?</label><textarea id="diaryEntry" class="diary-entry" placeholder="Write about your day…" required></textarea><div class="diary-actions"><span id="diaryStatus" class="muted" role="status" aria-live="polite"></span><button type="submit">Save entry</button></div></form></div></section>
+
+    <section id="inventory-page" class="page"><div class="grid"><article class="card span-6"><div class="toolbar"><div><h2>Inventory</h2><p id="inventoryCount" class="muted"></p></div></div><div class="add-row inventory-create"><input id="inventoryInput" placeholder="Item name" aria-label="Item name"><select id="inventoryCategory" aria-label="Item category"><option>Tech</option><option>Study</option><option>Hardware</option><option>Other</option></select><button id="addInventoryItem">Add item</button></div><ul id="inventoryList" class="inventory-grid"></ul></article><article class="card span-6"><div class="toolbar"><div><h2>To buy</h2><p id="shoppingCount" class="muted"></p></div></div><form id="shoppingForm" class="add-row"><input id="shoppingInput" placeholder="Item to buy" aria-label="Item to buy"><button id="addShoppingItem" type="submit">Add to list</button></form><ul id="shoppingList" class="list shopping-list"></ul></article></div></section>
+    <section id="notes-page" class="page"><div class="card"><div class="toolbar"><div><h2>Notebooks & connected notes</h2><p class="muted">Build an idea network with tags, links, and backlinks.</p></div><form id="notebookForm" class="add-row"><input id="notebookInput" placeholder="New notebook name" aria-label="New notebook name"><button id="addNotebook" type="submit">Add notebook</button></form></div><div class="notebook-search"><label for="noteSearch">Search all notes</label><input id="noteSearch" type="search" placeholder="Search titles, text, or tags…"><ul id="noteSearchResults" class="note-search-results" role="listbox" hidden></ul></div><div class="notebook-workspace"><aside id="notebookTree" class="notebook-tree" aria-label="Notebook pages"></aside><section id="noteEditor" class="note-editor" aria-label="Note editor" hidden><p id="noteBreadcrumb" class="muted"></p><label for="noteTitle">Page title</label><input id="noteTitle" aria-label="Page title"><label for="noteTags">Tags</label><input id="noteTags" placeholder="ideas, reading, project" aria-describedby="noteTagsHelp"><p id="noteTagsHelp" class="muted note-help">Separate tags with commas. Tags help connect related ideas.</p><div id="noteTagList" class="note-tag-list" aria-label="Current tags"></div><div class="note-toolbar" role="toolbar" aria-label="Note formatting"><button type="button" data-note-command="bold" aria-label="Bold"><strong>B</strong></button><button type="button" data-note-command="italic" aria-label="Italic"><em>I</em></button><button type="button" data-note-command="underline" aria-label="Underline"><u>U</u></button><select id="noteBlockStyle" aria-label="Text style"><option value="">Paragraph</option><option value="h2">Heading</option><option value="h3">Subheading</option><option value="blockquote">Quote</option><option value="pre">Code block</option></select><button id="insertChecklist" type="button">Checklist</button><button id="insertNoteTable" type="button">Table</button><select id="noteLinkTarget" aria-label="Choose note to link"><option value="">Choose a note…</option></select><button id="insertNoteLink" type="button">Link note</button><button id="uploadNoteAssets" type="button">Image / file</button><input id="noteAssetInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx" multiple hidden></div><div id="noteContent" class="note-content" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note content" data-placeholder="Write an atomic note, connect it with [[note links]], and add detail…"></div><div class="note-editor-actions"><button id="createTaskFromSelection" type="button">Turn selection into task</button><span id="noteSaveStatus" class="muted" role="status" aria-live="polite"></span></div><div id="noteAttachments" class="note-attachments"></div><div class="note-context-panels"><section><h3>Backlinks</h3><ul id="noteBacklinks" class="list"></ul></section><section><h3>Linked tasks</h3><ul id="noteLinkedTasks" class="list"></ul></section></div></section><p id="noteEmpty" class="note-empty muted">Create a notebook, then add a page to start writing.</p></div></div></section>
+    <footer><span id="syncStatus" role="status" aria-live="polite">Your data syncs to your account.</span></footer>
+  </main>
+</body>
+</html>
