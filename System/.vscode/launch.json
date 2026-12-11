@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "System101 (local)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://127.0.0.1:8765/HTML.html",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "System101: start local web server"
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fffefa">
+  <title>Settings · System101 by Daylight Club</title>
+  <link rel="manifest" href="./manifest.webmanifest?v=30">
+  <link rel="icon" href="./daylight-logo.png?v=30" type="image/png">
+  <link rel="stylesheet" href="./styles.css?v=30">
+  <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" onload="window.dispatchEvent(new Event('supabase-client-ready'))" onerror="window.dispatchEvent(new Event('supabase-client-unavailable'))"></script>
+  <script src="./supabase-config.js?v=30"></script>
+  <script type="module" src="./settings.js?v=30"></script>
+</head>
+<body class="settings-document">
+  <main class="shell app-layout settings-layout">
+    <aside class="app-sidebar" aria-label="System101 by Daylight Club sidebar">
+      <a class="brand-lockup" href="./landing.html" aria-label="System101 by Daylight Club landing page">
+        <img class="brand-mark" src="./daylight-logo.png?v=30" alt="">
+        <span class="brand-copy"><strong>System101</strong><span>by Daylight Club</span></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a href="./index.html#today-page">Today</a>
+        <a href="./index.html#status-page">Status</a>
+        <a href="./index.html#tasks-page">Tasks</a>
+        <a href="./index.html#habits-page">Habits</a>
+        <a href="./index.html#calendar-page">Calendar</a>
+        <a href="./index.html#diary-page">Diary</a>
+        <a href="./index.html#inventory-page">Things</a>
+        <a href="./index.html#notes-page">Notes</a>
+        <a href="./index.html#finance-page">Finance</a>
+        <a href="./index.html#journal-page">Journal</a>
+      </nav>
+      <a class="sidebar-settings active" href="./settings.html" aria-current="page">⚙ Settings</a>
+    </aside>
+
+    <div class="app-main settings-main">
+      <header class="topbar settings-topbar">
+        <div class="settings-breadcrumb"><a href="./landing.html">System101</a><span>/</span><strong>Settings</strong></div>
+        <div class="settings-account">
+          <time id="settingsDate" class="muted"></time>
+          <span id="settingsUserName" class="settings-user-name">Your account</span>
+          <a id="settingsAvatarButton" class="profile-avatar-button" href="./index.html" aria-label="Return to dashboard">
+            <span class="profile-avatar" role="img" aria-label="Profile picture">
+              <img id="settingsAvatarImage" alt="" hidden>
+              <span id="settingsAvatarInitials" aria-hidden="true">D</span>
+            </span>
+          </a>
+        </div>
+      </header>
+
+      <section class="settings-page-content" aria-labelledby="settingsPageHeading">
+        <div class="settings-heading">
+          <div>
+            <h1 id="settingsPageHeading">Settings</h1>
+            <p class="muted">Manage your account, focus defaults, and workspace preferences.</p>
+          </div>
+          <a class="settings-dashboard-link" href="./index.html">← Back to dashboard</a>
+        </div>
+        <p id="settingsNotice" class="settings-notice muted" role="status" aria-live="polite">
+          Sign in from your dashboard to sync profile changes.
+        </p>
+
+        <div class="settings-grid">
+          <article class="card settings-card profile-settings-card">
+            <h2>Profile &amp; identity</h2>
+            <div class="settings-profile-fields">
+              <div><label for="settingsName">Display name</label><input id="settingsName" autocomplete="name"></div>
+              <div><label for="settingsTitle">Title</label><input id="settingsTitle" placeholder="e.g. Student"></div>
+              <div><label for="settingsLevel">Current level</label><input id="settingsLevel" type="number" min="1" step="1"></div>
+              <div><label for="settingsRank">Rank</label><input id="settingsRank" maxlength="24"></div>
+            </div>
+            <div class="profile-settings-photo">
+              <span class="profile-avatar" role="img" aria-label="Current profile picture">
+                <img id="profileSettingsAvatarImage" alt="" hidden>
+                <span id="profileSettingsInitials" aria-hidden="true">D</span>
+              </span>
+              <div>
+                <strong>Avatar</strong>
+                <p class="muted">PNG, JPEG, GIF, or WebP up to 10 MB.</p>
+                <div class="settings-actions">
+                  <button id="uploadProfilePhoto" type="button">Change photo</button>
+                  <input id="profilePhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+                  <button id="removeProfilePhoto" type="button" hidden>Remove photo</button>
+                </div>
+              </div>
+            </div>
+            <p id="profilePhotoStatus" class="settings-status muted" role="status" aria-live="polite"></p>
+          </article>
+
+          <article class="card settings-card">
+            <h2>Focus &amp; Pomodoro defaults</h2>
+            <div class="settings-inline-fields">
+              <div><label for="settingsFocusMinutes">Focus duration</label><div class="settings-number"><input id="settingsFocusMinutes" type="number" min="1" max="180" step="1"><span>mins</span></div></div>
+              <div><label for="settingsBreakMinutes">Break duration</label><div class="settings-number"><input id="settingsBreakMinutes" type="number" min="1" max="180" step="1"><span>mins</span></div></div>
+            </div>
+            <p class="muted">These defaults are used by the Today focus timer.</p>
+          </article>
+
+          <article class="card settings-card">
+            <h2>Appearance</h2>
+            <label for="themeSelect">Theme selection</label>
+            <select id="themeSelect">
+              <option value="paper">Warm Daylight Cream</option>
+              <option value="garden">Garden notes</option>
+              <option value="night">Dark Mode (System101 Classic)</option>
+            </select>
+            <label for="fontSelect">Reading font</label>
+            <select id="fontSelect">
+              <option value="friendly">Friendly</option>
+              <option value="classic">Classic</option>
+              <option value="typewriter">Typewriter</option>
+            </select>
+            <label for="textSize">Text size <output id="textSizeValue" for="textSize">16 px</output></label>
+            <input id="textSize" type="range" min="14" max="20" step="1" value="16">
+          </article>
+
+          <article class="card settings-card">
+            <h2>Layout &amp; workspace</h2>
+            <label for="sidebarWidth">Sidebar width <output id="sidebarWidthValue" for="sidebarWidth">250 px</output></label>
+            <input id="sidebarWidth" type="range" min="180" max="320" step="10" value="250">
+            <p class="muted">Adjust the dashboard sidebar. The default width is 250 px.</p>
+          </article>
+
+          <article class="card settings-card settings-account-card">
+            <h2>Data &amp; account</h2>
+            <div class="settings-sync-row">
+              <span class="settings-sync-indicator" aria-hidden="true"></span>
+              <div><strong>Sync status</strong><p id="settingsSyncStatus" class="muted">Checking your account…</p></div>
+              <button id="settingsInstallButton" type="button" hidden>Install app</button>
+            </div>
+            <p class="muted">Your workspace is saved in this browser and synced to your account when signed in.</p>
+            <button id="settingsSignOut" class="settings-sign-out" type="button" disabled>Sign out</button>
+          </article>
+        </div>
+      </section>
+
+      <footer class="settings-footer">
+        <span id="settingsSaveStatus" class="muted" role="status" aria-live="polite"></span>
+        <div><button id="settingsReset" type="button">Reset preferences</button><button id="settingsSave" type="button">Save changes</button></div>
+      </footer>
+    </div>
+  </main>
+</body>
+</html>

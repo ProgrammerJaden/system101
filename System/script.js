@@ -1,18 +1,32 @@
+import { $, addDays, addMonthsClamped, createId, escapeHtml, iso, localDate, setThemeColor } from './modules/shared-utils.js';
+import { createAuthStorage, createSupabaseClient as makeSupabaseClient, isRemoteVersionNewer } from './modules/sync-auth.js';
+import { getVisibleTasks } from './modules/tasks.js';
+import { addHabitInterval, getHabitRange, habitCadenceLabel, habitTargetLabel } from './modules/habits.js';
+import { buildMonthGridDates } from './modules/calendar.js';
+import { hasDiaryEntry } from './modules/diary.js';
+import { inventoryCategoryClass, normalizeInventory, normalizeSkills, normalizeShoppingList } from './modules/inventory.js';
+import { createNoteSanitizer } from './modules/notes.js';
+import { formatCurrency, getFinancePeriods } from './modules/finance.js';
+import { formatPomodoroTime, getPomodoroDuration } from './modules/pomodoro.js';
+import { getProgressMetrics, renderStats as renderStatsView } from './modules/profile-stats.js';
+
 const STORAGE = 'life-system-v2';
   const LEGACY_MIGRATION = 'life-system-cloud-migrated-v1';
   const REMEMBER_KEY = 'life-system-remember-me';
-  const APPEARANCE_KEY = 'daylight-club-appearance';
+const APPEARANCE_KEY = 'daylight-club-appearance';
   const NOTE_ASSET_BUCKET = 'notebook-attachments';
   const NOTE_ASSET_MAX_SIZE = 10 * 1024 * 1024;
   const names = ['Physical', 'Mental', 'Social', 'Financial', 'Spiritual'];
   const swotSections = ['strengths', 'weaknesses', 'opportunities', 'threats'];
-  const $ = id => document.getElementById(id);
-
   function defaultState() {
     return {
       profile: { name: 'Jaden', level: '1', title: 'Dr', rank: 'D', motto: 'I do my best no matter what.' },
       tasks: [],
       habits: [],
+      goals: [],
+      financeTransactions: [],
+      financeCurrency: 'PHP',
+      dismissedSuggestions: {},
       events: {},
       diary: {},
       stats: { Physical: 0, Mental: 0, Social: 0, Financial: 0, Spiritual: 0 },
@@ -35,24 +49,6 @@ const STORAGE = 'life-system-v2';
         threats: ['Burnout', 'Overcommitting']
       }
     };
-  }
-
-  function normalizeInventory(value) {
-    const entries = Array.isArray(value) ? value : String(value || '').split(/[\n,]+/);
-    return entries.map(entry => typeof entry === 'string'
-      ? { name: entry.trim(), category: 'Other' }
-      : { name: String(entry?.name || '').trim(), category: String(entry?.category || 'Other') })
-      .filter(entry => entry.name);
-  }
-
-  function normalizeSkills(value) {
-    const entries = Array.isArray(value) ? value : String(value || '').split(/[\n,]+/);
-    return entries.map(skill => String(skill).trim()).filter(Boolean);
-  }
-
-  function createId() {
-    return globalThis.crypto?.randomUUID?.()
-      || `note-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
 
   function normalizeNote(note, fallbackTitle) {
@@ -89,13 +85,41 @@ const STORAGE = 'life-system-v2';
     }));
   }
 
-  function normalizeShoppingList(value) {
+  function normalizeGoals(value) {
     if (!Array.isArray(value)) return [];
-    return value.map(item => ({
-      id: String(item?.id || createId()),
-      name: String(item?.name || '').trim(),
-      done: Boolean(item?.done)
-    })).filter(item => item.name);
+    return value.map(goal => ({
+      id: String(goal?.id || createId()),
+      name: String(goal?.name || '').trim(),
+      period: ['daily', 'weekly', 'monthly', 'yearly'].includes(goal?.period)
+        ? goal.period : 'weekly',
+      category: String(goal?.category || '').trim(),
+      target: String(goal?.target || '').trim()
+    })).filter(goal => goal.name);
+  }
+
+  function normalizeFinanceTransactions(value) {
+    if (!Array.isArray(value)) return [];
+    return value.map(transaction => ({
+      id: String(transaction?.id || createId()),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(transaction?.date || ''))
+        ? String(transaction.date) : '',
+      description: String(transaction?.description || '').trim(),
+      category: String(transaction?.category || '').trim(),
+      type: ['income', 'expense'].includes(transaction?.type) ? transaction.type : 'expense',
+      amount: Number(transaction?.amount),
+      project: String(transaction?.project || '').trim(),
+      notes: String(transaction?.notes || '').trim()
+    })).filter(transaction =>
+      transaction.date && transaction.description && Number.isFinite(transaction.amount) && transaction.amount > 0);
+  }
+
+  function normalizeDismissedSuggestions(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).slice(-60).flatMap(([date, ids]) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Array.isArray(ids)) return [];
+      const uniqueIds = [...new Set(ids.map(String).filter(id => id.length <= 180))];
+      return uniqueIds.length ? [[date, uniqueIds]] : [];
+    }));
   }
 
   function normalizeHabits(value) {
@@ -103,9 +127,22 @@ const STORAGE = 'life-system-v2';
     return value.map(habit => ({
       id: String(habit?.id || createId()),
       name: String(habit?.name || '').trim(),
-      weeklyTarget: Number.isInteger(Number(habit?.weeklyTarget))
-        && Number(habit.weeklyTarget) >= 1 && Number(habit.weeklyTarget) <= 7
-        ? Number(habit.weeklyTarget) : 3,
+      category: String(habit?.category || '').trim(),
+      cadence: ['daily', 'weekly', 'monthly', 'yearly', 'custom'].includes(habit?.cadence)
+        ? habit.cadence : 'weekly',
+      target: Number.isInteger(Number(habit?.target ?? habit?.weeklyTarget))
+        && Number(habit.target ?? habit.weeklyTarget) >= 1
+        && Number(habit.target ?? habit.weeklyTarget) <= 10000
+        ? Number(habit.target ?? habit.weeklyTarget) : 3,
+      interval: Number.isInteger(Number(habit?.interval))
+        && Number(habit.interval) >= 1 && Number(habit.interval) <= 365
+        ? Number(habit.interval) : 1,
+      intervalUnit: ['days', 'weeks', 'months', 'years'].includes(habit?.intervalUnit)
+        ? habit.intervalUnit : 'days',
+      startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(habit?.startDate || ''))
+        ? String(habit.startDate) : '',
+      endDate: /^\d{4}-\d{2}-\d{2}$/.test(String(habit?.endDate || ''))
+        ? String(habit.endDate) : '',
       checkins: Array.isArray(habit?.checkins)
         ? [...new Set(habit.checkins.map(String).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)))]
         : []
@@ -134,11 +171,16 @@ const STORAGE = 'life-system-v2';
     return {
       ...defaults,
       ...saved,
-      profile: { ...defaults.profile, ...(saved.profile || {}) },
+      profile: {
+        ...defaults.profile,
+        ...(saved.profile || {}),
+        avatarPath: String(saved.profile?.avatarPath || '')
+      },
       stats: { ...defaults.stats, ...(saved.stats || {}) },
       statsResetVersion: Number(saved.statsResetVersion) || 0,
       tasks: Array.isArray(saved.tasks) ? saved.tasks.map(task => ({
         ...task,
+        id: String(task?.id || createId()),
         text: String(task?.text || ''),
         date: String(task?.date || ''),
         time: String(task?.time || ''),
@@ -159,6 +201,11 @@ const STORAGE = 'life-system-v2';
           ? { text: item, done: false }
           : { text: String(item?.text || ''), done: Boolean(item?.done) }).filter(item => item.text) : []
       })).filter(task => task.text) : defaults.tasks,
+      goals: normalizeGoals(saved.goals),
+      financeTransactions: normalizeFinanceTransactions(saved.financeTransactions),
+      financeCurrency: ['PHP', 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'].includes(saved.financeCurrency)
+        ? saved.financeCurrency : defaults.financeCurrency,
+      dismissedSuggestions: normalizeDismissedSuggestions(saved.dismissedSuggestions),
       events: saved.events && typeof saved.events === 'object' ? saved.events : defaults.events,
       diary: saved.diary && typeof saved.diary === 'object' && !Array.isArray(saved.diary)
         ? Object.fromEntries(Object.entries(saved.diary).map(([date, entry]) => [date, {
@@ -212,6 +259,8 @@ const STORAGE = 'life-system-v2';
   let loadedUserId = null;
   let loadingUserId = null;
   let saveTimer = null;
+  let remoteUpdatedAt = null;
+  let syncConflict = null;
   let taskFilter = 'all';
   let editingTask = null;
   let selectedNote = { notebookId: '', pageId: '', subpageId: '' };
@@ -219,7 +268,11 @@ const STORAGE = 'life-system-v2';
   let savedNoteSelection = null;
   let selectedTaskText = '';
   const noteAssetUrlCache = new Map();
+  const inlineConfirmations = new WeakMap();
   let selectedDate = '';
+  let editingFinanceId = '';
+  let editingGoalId = '';
+  let editingDirectoryHabitId = '';
   let pomodoroMode = 'focus';
   let pomodoroRemainingSeconds = 25 * 60;
   let pomodoroDeadline = 0;
@@ -228,82 +281,121 @@ const STORAGE = 'life-system-v2';
   let pomodoroAudioContext = null;
   let pomodoroSoundInterval = null;
   let viewDate = new Date();
-  const iso = date => {
-    const value = new Date(date);
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
-  };
   const today = iso(new Date());
   selectedDate = today;
+  let habitViewDate = today;
+  let habitFilter = 'all';
 
   const config = window.LIFE_SYSTEM_SUPABASE_CONFIG || {};
-  const authStorage = {
-    async getItem(key) {
-      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
-    },
-    async setItem(key, value) {
-      const target = localStorage.getItem(REMEMBER_KEY) === 'false' ? sessionStorage : localStorage;
-      const other = target === localStorage ? sessionStorage : localStorage;
-      target.setItem(key, value);
-      other.removeItem(key);
-    },
-    async removeItem(key) {
-      localStorage.removeItem(key);
-      sessionStorage.removeItem(key);
-    }
-  };
+  const authStorage = createAuthStorage(REMEMBER_KEY);
   localStorage.setItem(REMEMBER_KEY, localStorage.getItem(REMEMBER_KEY) ?? 'true');
-  const supabaseClient = window.supabase?.createClient && config.url && config.anonKey
-    ? window.supabase.createClient(config.url, config.anonKey, { auth: { storage: authStorage } })
-    : null;
-
-  function collectStateFromPage() {
-    state.profile = Object.fromEntries(
-      [...document.querySelectorAll('[data-save]')]
-        .filter(element => ['name', 'level', 'title', 'rank', 'motto'].includes(element.dataset.save))
-        .map(element => [element.dataset.save, element.value])
-    );
-    state.swot = Object.fromEntries(swotSections.map(section => [
-      section,
-      [...$(`${section}-list`).querySelectorAll('li')]
-        .map(item => item.textContent.trim())
-        .filter(Boolean)
-    ]));
-    return state;
-  }
+  const makeConfiguredSupabaseClient = () => makeSupabaseClient(config, authStorage);
+  let supabaseClient = makeConfiguredSupabaseClient();
+  let supabaseAuthenticationStarted = false;
 
   function persistLocalState() {
     localStorage.setItem(STORAGE, JSON.stringify(state));
   }
 
   function save() {
-    collectStateFromPage();
     persistLocalState();
     scheduleCloudSave();
   }
 
   function scheduleCloudSave() {
-    if (!currentUser || !supabaseClient) return;
+    if (!currentUser || !supabaseClient || syncConflict) return;
     clearTimeout(saveTimer);
     $('syncStatus').textContent = 'Saving changes…';
     saveTimer = setTimeout(() => { void saveUserState(); }, 700);
   }
 
-  async function saveUserState() {
-    if (!currentUser || !supabaseClient) return;
-    const userId = currentUser.id;
-    const snapshot = JSON.parse(JSON.stringify(collectStateFromPage()));
-    persistLocalState();
-    const { error } = await supabaseClient.from('life_states').upsert({
-      user_id: userId,
-      data: snapshot,
-      updated_at: new Date().toISOString()
+  function showSyncConflict(row, userId) {
+    syncConflict = { row, userId };
+    const status = $('syncStatus');
+    const message = document.createElement('span');
+    message.textContent = 'A newer cloud version is available.';
+    const loadButton = document.createElement('button');
+    loadButton.type = 'button';
+    loadButton.className = 'sync-conflict-action';
+    loadButton.textContent = 'Load newer version';
+    loadButton.addEventListener('click', () => {
+      if (currentUser?.id !== userId) return;
+      state = normalizeState(row.data || defaultState());
+      remoteUpdatedAt = row.updated_at || null;
+      syncConflict = null;
+      persistLocalState();
+      applyStateToPage();
+      status.textContent = 'Newer cloud version loaded.';
     });
-    if (currentUser?.id !== userId) return;
-    $('syncStatus').textContent = error
-      ? 'Cloud save failed. Your latest changes remain in this browser.'
-      : 'All changes synced.';
-    if (error) console.error('Could not save data to Supabase:', error);
+    const keepButton = document.createElement('button');
+    keepButton.type = 'button';
+    keepButton.className = 'sync-conflict-action secondary-button';
+    keepButton.textContent = 'Keep this device’s version';
+    keepButton.addEventListener('click', () => {
+      if (currentUser?.id !== userId) return;
+      syncConflict = null;
+      status.textContent = 'Saving this device’s version…';
+      void saveUserState({ allowOverwrite: true, expectedUpdatedAt: row.updated_at || null });
+    });
+    status.replaceChildren(message, loadButton, keepButton);
   }
+
+  async function saveUserState(options = {}) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!currentUser || !supabaseClient || (syncConflict && !options.allowOverwrite)) return false;
+    const userId = currentUser.id;
+    const expectedUpdatedAt = options.allowOverwrite ? options.expectedUpdatedAt : remoteUpdatedAt;
+    const snapshot = JSON.parse(JSON.stringify(state));
+    persistLocalState();
+    try {
+      const { data: currentRow, error: readError } = await supabaseClient.from('life_states')
+        .select('data, updated_at')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (currentUser?.id !== userId) return false;
+      if (options.allowOverwrite && currentRow && currentRow.updated_at !== expectedUpdatedAt) {
+        showSyncConflict(currentRow, userId);
+        return false;
+      }
+      if (!options.allowOverwrite && currentRow
+        && isRemoteVersionNewer(currentRow.updated_at, expectedUpdatedAt)) {
+        showSyncConflict(currentRow, userId);
+        return false;
+      }
+      const updatedAt = new Date().toISOString();
+      const { error } = await supabaseClient.from('life_states').upsert({
+        user_id: userId,
+        data: snapshot,
+        updated_at: updatedAt
+      });
+      if (currentUser?.id !== userId) return false;
+      if (error) throw error;
+      remoteUpdatedAt = updatedAt;
+      syncConflict = null;
+      $('syncStatus').textContent = 'All changes synced.';
+      return true;
+    } catch (error) {
+      console.error('Could not save data to Supabase:', error);
+      if (currentUser?.id === userId) {
+        $('syncStatus').textContent = 'Cloud save failed. Your latest changes remain in this browser.';
+      }
+      return false;
+    }
+  }
+
+  function flushPendingCloudSave() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    void saveUserState();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPendingCloudSave();
+  });
+  window.addEventListener('pagehide', flushPendingCloudSave);
 
   function applyStateToPage() {
     for (const field of ['name', 'level', 'title', 'rank', 'motto']) {
@@ -318,31 +410,29 @@ const STORAGE = 'life-system-v2';
       }));
     }
     renderStats();
+    renderDashboardSuggestions();
     renderTasks();
     renderCalendar();
     renderDiary();
     renderInventory();
     renderShoppingList();
     renderHabits();
+    renderFinance();
     renderSkills();
     renderNotebooks();
     $('pomodoroFocusMinutes').value = state.pomodoro.focusMinutes;
     $('pomodoroBreakMinutes').value = state.pomodoro.breakMinutes;
     resetPomodoro('Ready when you are.');
     updateProgress();
+    void updateProfileAvatar(currentUser);
   }
 
   function pomodoroDuration() {
-    const minutes = pomodoroMode === 'focus'
-      ? state.pomodoro.focusMinutes
-      : state.pomodoro.breakMinutes;
-    return minutes * 60;
+    return getPomodoroDuration(pomodoroMode, state.pomodoro);
   }
 
   function paintPomodoro() {
-    const minutes = Math.floor(pomodoroRemainingSeconds / 60);
-    const seconds = pomodoroRemainingSeconds % 60;
-    $('pomodoroTime').textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    $('pomodoroTime').textContent = formatPomodoroTime(pomodoroRemainingSeconds);
     $('pomodoroMode').textContent = pomodoroMode === 'focus' ? 'Focus session' : 'Break';
     $('pomodoroToggle').textContent = pomodoroRunning
       ? 'Pause'
@@ -491,11 +581,19 @@ const STORAGE = 'life-system-v2';
 
   document.querySelectorAll('[data-save]').forEach(element => {
     element.addEventListener('input', () => {
+      state.profile[element.dataset.save] = element.value;
       save();
       if (element.dataset.save === 'name') renderTodayDashboard();
     });
   });
-  swotSections.forEach(section => $(`${section}-list`).addEventListener('input', save));
+  swotSections.forEach(section => {
+    $(`${section}-list`).addEventListener('input', event => {
+      state.swot[section] = [...event.currentTarget.querySelectorAll('li')]
+        .map(item => item.textContent.trim())
+        .filter(Boolean);
+      save();
+    });
+  });
   document.querySelectorAll('[data-page]').forEach(button => {
     button.addEventListener('click', () => showPage(button.dataset.page));
   });
@@ -511,6 +609,8 @@ const STORAGE = 'life-system-v2';
     if (id === 'tasks' || id === 'today') renderTasks();
     if (id === 'inventory') renderInventory();
     if (id === 'habits') renderHabits();
+    if (id === 'finance') renderFinance();
+    if (id === 'journal') renderJournalDirectory();
     if (id === 'status') {
       renderSkills();
       renderStats();
@@ -529,8 +629,9 @@ const STORAGE = 'life-system-v2';
       )[0];
       if (currentSection) {
         const pageId = currentSection.target.id.replace('-page', '');
+        const navPageId = ['status', 'diary', 'notes'].includes(pageId) ? 'journal' : pageId;
         document.querySelectorAll('.main-nav [data-page]').forEach(button => {
-          button.classList.toggle('active', button.dataset.page === pageId);
+          button.classList.toggle('active', button.dataset.page === navPageId);
         });
       }
     }, { rootMargin: '-15% 0px -65% 0px' });
@@ -538,18 +639,16 @@ const STORAGE = 'life-system-v2';
   }
 
   function updateProgress() {
-    const level = Math.floor(state.xp / 60) + 1;
-    const rank = level >= 10 ? 'A' : level >= 7 ? 'B' : level >= 4 ? 'C' : 'D';
-    state.profile.level = String(level);
-    state.profile.rank = rank;
+    const metrics = getProgressMetrics(state.xp, state.tasks);
+    state.profile.level = String(metrics.level);
+    state.profile.rank = metrics.rank;
     $('level').value = state.profile.level;
     $('rank').value = state.profile.rank;
-    $('levelLabel').textContent = `Level ${level} · Rank ${rank}`;
-    $('xpLabel').textContent = `${state.xp % 60} / 60 XP`;
-    $('xpBar').style.width = `${state.xp % 60 / 60 * 100}%`;
-    const completed = state.tasks.filter(task => task.done).length;
-    $('taskSummary').textContent = `${completed}/${state.tasks.length}`;
-    $('taskBar').style.width = state.tasks.length ? `${completed / state.tasks.length * 100}%` : '0%';
+    $('levelLabel').textContent = `Level ${metrics.level} · Rank ${metrics.rank}`;
+    $('xpLabel').textContent = `${metrics.xpInLevel} / 60 XP`;
+    $('xpBar').style.width = `${metrics.xpPercent}%`;
+    $('taskSummary').textContent = `${metrics.completed}/${metrics.total}`;
+    $('taskBar').style.width = metrics.total ? `${metrics.completed / metrics.total * 100}%` : '0%';
   }
 
   function toggleTask(index, done) {
@@ -592,6 +691,7 @@ const STORAGE = 'life-system-v2';
       while (iso(nextDate) <= today) advanceRepeat();
       state.tasks.push({
         ...task,
+        id: createId(),
         date: iso(nextDate),
         done: false,
         xpClaimed: false,
@@ -608,23 +708,19 @@ const STORAGE = 'life-system-v2';
       state.stats[task.stat] = (state.stats[task.stat] || 0) + 1;
       task.statClaimed = true;
     }
-    save();
     renderTasks();
     renderStats();
     renderCalendar();
     updateProgress();
+    save();
   }
 
   function visibleTasks() {
-    return state.tasks.map((task, index) => ({ task, index })).filter(({ task }) => {
-      if (taskFilter === 'today') return !task.done && task.date === today;
-      if (taskFilter === 'upcoming') return !task.done && task.date > today;
-      if (taskFilter === 'completed') return task.done;
-      return true;
-    });
+    return getVisibleTasks(state.tasks, taskFilter, today);
   }
 
   function renderTodayDashboard() {
+    renderDashboardSuggestions();
     const priority = { High: 0, Medium: 1, Low: 2 };
     const todayTasks = state.tasks.map((task, index) => ({ task, index }))
       .filter(({ task }) => !task.done && task.date === today)
@@ -739,6 +835,211 @@ const STORAGE = 'life-system-v2';
     }));
   }
 
+  function getDashboardSuggestions(sourceState, now = new Date(), limit = 3) {
+    const dateKey = iso(now);
+    const dismissed = new Set(sourceState.dismissedSuggestions?.[dateKey] || []);
+    const suggestions = [];
+    const addSuggestion = suggestion => {
+      if (!dismissed.has(suggestion.id)) suggestions.push(suggestion);
+    };
+
+    if (now.getHours() >= 15) {
+      sourceState.habits.filter(habit => habit.cadence === 'daily'
+        && !habit.checkins.includes(dateKey)
+        && (!habit.startDate || habit.startDate <= dateKey)
+        && (!habit.endDate || habit.endDate >= dateKey))
+        .forEach(habit => {
+          let streak = 0;
+          let previousDay = addDays(now, -1);
+          while (habit.checkins.includes(iso(previousDay)) && streak < 365) {
+            streak += 1;
+            previousDay = addDays(previousDay, -1);
+          }
+          if (streak >= 3) {
+            addSuggestion({
+              id: `habit-streak-${habit.id}`,
+              priority: 1,
+              title: `Keep your ${streak}-day ${habit.name} streak going`,
+              reason: 'You have checked in several days in a row; today is still open.',
+              actionLabel: 'Check habit',
+              actionType: 'complete-habit',
+              targetId: habit.id
+            });
+          }
+        });
+    }
+
+    const priority = { High: 0, Medium: 1, Low: 2 };
+    const openTasks = sourceState.tasks.filter(task => !task.done)
+      .sort((a, b) => {
+        const dueA = a.date && a.date <= dateKey ? 0 : 1;
+        const dueB = b.date && b.date <= dateKey ? 0 : 1;
+        return dueA - dueB || priority[a.priority] - priority[b.priority]
+          || (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31');
+      });
+    const quickTask = openTasks.find(task =>
+      task.text.length <= 60 && !task.notes && !task.subtasks.length) || openTasks[0];
+    if (quickTask) {
+      const task = quickTask;
+      const isQuick = task.text.length <= 60 && !task.notes && !task.subtasks.length;
+      addSuggestion({
+        id: `quick-task-${task.id}`,
+        priority: 2,
+        title: `Start “${task.text}”`,
+        reason: isQuick
+          ? 'This short task has no notes or subtasks, so it is an easy place to begin.'
+          : `${openTasks.length} open tasks are waiting; starting one keeps momentum going.`,
+        actionLabel: 'Mark done',
+        actionType: 'complete-task',
+        targetId: task.id
+      });
+    }
+
+    const keywords = [...new Set([
+      ...sourceState.goals.map(goal => goal.name),
+      ...sourceState.habits.map(habit => habit.name)
+    ].flatMap(value => value.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) || [])
+      .filter(word => !['about', 'after', 'again', 'daily', 'every', 'goal', 'habit', 'make', 'more', 'that', 'their', 'this', 'with', 'your'].includes(word)))];
+    const noteRecords = sourceState.notebooks.flatMap(notebook => notebook.pages.flatMap(page => [
+      { note: page, notebookName: notebook.name },
+      ...page.subpages.map(note => ({ note, notebookName: notebook.name }))
+    ]));
+    const noteText = note => `${note.title} ${note.tags.join(' ')} ${note.content}`
+      .replace(/<[^>]*>/g, ' ')
+      .toLocaleLowerCase();
+    const unlinkedNote = noteRecords.find(({ note }) => {
+      if (note.contentFormat === 'html' && /<a\b[^>]*data-note-id=/i.test(note.content)) return false;
+      return keywords.some(word => noteText(note).includes(word));
+    });
+    if (unlinkedNote) {
+      const goalOrHabit = [...sourceState.goals, ...sourceState.habits]
+        .find(item => (item.name.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) || [])
+          .some(word => keywords.includes(word) && noteText(unlinkedNote.note).includes(word)));
+      addSuggestion({
+        id: `unlinked-note-${unlinkedNote.note.id}`,
+        priority: 3,
+        title: `Reconnect “${unlinkedNote.note.title}”`,
+        reason: `This note may relate to ${goalOrHabit?.name || 'one of your goals or habits'} and has no note links yet.`,
+        actionLabel: 'Open note',
+        actionType: 'open-note',
+        targetId: unlinkedNote.note.id
+      });
+    }
+
+    const todayTaskCount = sourceState.tasks.filter(task =>
+      !task.done && (!task.date || task.date === dateKey || task.date < dateKey)).length;
+    if (todayTaskCount >= 6) {
+      addSuggestion({
+        id: `heavy-workload-${dateKey}`,
+        priority: 4,
+        title: 'Your open task list is heavy today',
+        reason: `${todayTaskCount} unfinished tasks are due today, overdue, or unscheduled. Pick a realistic next step.`,
+        actionLabel: 'Review tasks',
+        actionType: 'open-tasks'
+      });
+    }
+
+    const recentStart = iso(addDays(now, -29));
+    const priorStart = iso(addDays(now, -59));
+    const priorEnd = iso(addDays(now, -30));
+    const recentSpend = sourceState.financeTransactions
+      .filter(item => item.type === 'expense' && item.date >= recentStart && item.date <= dateKey)
+      .reduce((sum, item) => sum + item.amount, 0);
+    const priorSpend = sourceState.financeTransactions
+      .filter(item => item.type === 'expense' && item.date >= priorStart && item.date <= priorEnd)
+      .reduce((sum, item) => sum + item.amount, 0);
+    if (priorSpend >= 10 && recentSpend > priorSpend * 1.25) {
+      addSuggestion({
+        id: `spending-trend-${dateKey}`,
+        priority: 5,
+        title: 'Recent spending is trending higher',
+        reason: `Expenses are up ${Math.round((recentSpend / priorSpend - 1) * 100)}% versus the previous 30 days.`,
+        actionLabel: 'Review money',
+        actionType: 'open-finance'
+      });
+    }
+
+    const ranked = suggestions.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+    return Number.isFinite(limit) ? ranked.slice(0, limit) : ranked;
+  }
+
+  function renderDashboardSuggestions() {
+    const list = $('dashboardSuggestionList');
+    if (!list) return;
+    const suggestions = getDashboardSuggestions(state);
+    if (!suggestions.length) {
+      const empty = document.createElement('p');
+      empty.className = 'suggestion-empty muted';
+      empty.textContent = 'Nothing needs a nudge right now. You can refresh to check again.';
+      list.replaceChildren(empty);
+      $('dismissSuggestions').disabled = true;
+      return;
+    }
+    $('dismissSuggestions').disabled = false;
+    list.replaceChildren(...suggestions.map(suggestion => {
+      const card = document.createElement('article');
+      card.className = 'suggestion-item';
+      const content = document.createElement('div');
+      content.className = 'suggestion-copy';
+      const title = document.createElement('h3');
+      title.textContent = suggestion.title;
+      const reason = document.createElement('p');
+      reason.textContent = suggestion.reason;
+      content.append(title, reason);
+      const actions = document.createElement('div');
+      actions.className = 'suggestion-item-actions';
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = suggestion.actionLabel;
+      action.addEventListener('click', () => runDashboardSuggestion(suggestion));
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button';
+      dismiss.className = 'text-button';
+      dismiss.textContent = 'Dismiss';
+      dismiss.setAttribute('aria-label', `Dismiss suggestion: ${suggestion.title}`);
+      dismiss.addEventListener('click', () => dismissDashboardSuggestions([suggestion.id]));
+      actions.append(action, dismiss);
+      card.append(content, actions);
+      return card;
+    }));
+  }
+
+  function runDashboardSuggestion(suggestion) {
+    if (suggestion.actionType === 'complete-habit') {
+      const habit = state.habits.find(item => item.id === suggestion.targetId);
+      if (habit && !habit.checkins.includes(today)) {
+        habit.checkins.push(today);
+        habit.checkins.sort();
+        save();
+        renderHabits();
+      }
+    } else if (suggestion.actionType === 'complete-task') {
+      const index = state.tasks.findIndex(task => task.id === suggestion.targetId);
+      if (index >= 0 && !state.tasks[index].done) toggleTask(index, true);
+    } else if (suggestion.actionType === 'open-note') {
+      openNoteById(suggestion.targetId);
+    } else if (suggestion.actionType === 'open-tasks') {
+      showPage('tasks');
+    } else if (suggestion.actionType === 'open-finance') {
+      showPage('finance');
+    }
+    renderDashboardSuggestions();
+  }
+
+  function dismissDashboardSuggestions(ids) {
+    const dismissed = new Set(state.dismissedSuggestions[today] || []);
+    ids.forEach(id => dismissed.add(id));
+    state.dismissedSuggestions[today] = [...dismissed];
+    save();
+    renderDashboardSuggestions();
+  }
+
+  $('refreshSuggestions').addEventListener('click', renderDashboardSuggestions);
+  $('dismissSuggestions').addEventListener('click', () => {
+    dismissDashboardSuggestions(getDashboardSuggestions(state, new Date(), Number.POSITIVE_INFINITY)
+      .map(suggestion => suggestion.id));
+  });
+
   function getAllNoteRecords() {
     return state.notebooks.flatMap(notebook => notebook.pages.flatMap(page => [
       { note: page, notebookName: notebook.name },
@@ -830,7 +1131,7 @@ const STORAGE = 'life-system-v2';
       const repeatLabel = task.repeat === 'custom'
         ? `Every ${task.repeatInterval} ${task.repeatUnit.replace(/s$/, task.repeatInterval === 1 ? '' : 's')}`
         : repeatLabels[task.repeat];
-      item.innerHTML = `<div class="task-main"><input class="task-check" type="checkbox" ${task.done ? 'checked' : ''} aria-label="Complete ${escapeHtml(task.text)}"><div class="task-content"><div class="task-title ${task.done ? 'completed' : ''}">${escapeHtml(task.text)}${task.date ? `<small class="task-date ${overdue ? 'overdue' : ''}">${overdue ? 'Overdue · ' : ''}${escapeHtml(task.date)}${task.time ? ` · ${escapeHtml(task.time)}` : ''}</small>` : task.time ? `<small class="task-date">${escapeHtml(task.time)}</small>` : ''}</div><div class="task-badges"><span class="badge priority-${task.priority.toLowerCase()}">${escapeHtml(task.priority)}</span>${task.category ? `<span class="badge category-tag">${escapeHtml(task.category)}</span>` : ''}${repeatLabel ? `<span class="badge">${escapeHtml(repeatLabel)}</span>` : ''}${task.stat ? `<span class="badge stat-badge">+1 ${escapeHtml(task.stat)}</span>` : ''}</div>${task.notes ? `<p class="task-notes">${escapeHtml(task.notes)}</p>` : ''}<div class="subtask-list">${task.subtasks.map((subtask, subIndex) => `<label class="subtask"><input type="checkbox" data-subtask="${subIndex}" ${subtask.done ? 'checked' : ''}><span class="${subtask.done ? 'completed' : ''}">${escapeHtml(subtask.text)}</span></label>`).join('')}<form class="subtask-form"><input name="subtask" placeholder="Add checklist item" aria-label="Add checklist item"><button type="submit" aria-label="Add checklist item">+</button></form></div></div></div><div class="task-actions"><button class="icon task-edit" type="button" aria-label="Edit ${escapeHtml(task.text)}" title="Edit task">✎</button><button class="icon task-delete" type="button" aria-label="Delete ${escapeHtml(task.text)}">×</button></div>`;
+      item.innerHTML = `<div class="task-main"><input class="task-check" type="checkbox" ${task.done ? 'checked' : ''} aria-label="Complete ${escapeHtml(task.text)}"><div class="task-content"><div class="task-title ${task.done ? 'completed' : ''}">${escapeHtml(task.text)}${task.date ? `<small class="task-date ${overdue ? 'overdue' : ''}">${overdue ? 'Overdue · ' : ''}${escapeHtml(task.date)}${task.time ? ` · ${escapeHtml(task.time)}` : ''}</small>` : task.time ? `<small class="task-date">${escapeHtml(task.time)}</small>` : ''}</div><div class="task-badges"><span class="badge priority-${task.priority.toLowerCase()}">${escapeHtml(task.priority)}</span>${task.category ? `<span class="badge category-tag">${escapeHtml(task.category)}</span>` : ''}${repeatLabel ? `<span class="badge">${escapeHtml(repeatLabel)}</span>` : ''}${task.stat ? `<span class="badge stat-badge">+1 ${escapeHtml(task.stat)}</span>` : ''}</div>${task.notes ? `<p class="task-notes">${escapeHtml(task.notes)}</p>` : ''}<div class="subtask-list">${task.subtasks.map((subtask, subIndex) => `<label class="subtask"><input type="checkbox" data-subtask="${subIndex}" ${subtask.done ? 'checked' : ''}><span class="${subtask.done ? 'completed' : ''}">${escapeHtml(subtask.text)}</span></label>`).join('')}<details class="subtask-add-details"><summary>${task.subtasks.length ? 'Add checklist item' : 'Add checklist'}</summary><form class="subtask-form"><input name="subtask" placeholder="Add checklist item" aria-label="Add checklist item"><button type="submit" aria-label="Add checklist item">+</button></form></details></div></div></div><div class="task-actions"><button class="icon task-edit" type="button" aria-label="Edit ${escapeHtml(task.text)}" title="Edit task">✎</button><button class="icon task-delete" type="button" aria-label="Delete ${escapeHtml(task.text)}">×</button></div>`;
       const linkedNote = findNoteById(task.noteId);
       if (linkedNote) {
         const noteLink = document.createElement('button');
@@ -929,6 +1230,7 @@ const STORAGE = 'life-system-v2';
       return;
     }
     state.tasks.push({
+      id: createId(),
       text,
       date: $('taskDate').value,
       time: $('taskTime').value,
@@ -970,10 +1272,7 @@ const STORAGE = 'life-system-v2';
   };
 
   function renderStats() {
-    $('stats').innerHTML = names.map(name => `<div class="stat-row"><span>${name}</span><div class="bar"><i id="bar-${name}"></i></div><strong>${state.stats[name] || 0}</strong></div>`).join('');
-    names.forEach(name => {
-      $(`bar-${name}`).style.width = `${Math.min((state.stats[name] || 0) * 10, 100)}%`;
-    });
+    renderStatsView(state, names, $);
   }
 
   function renderCalendar() {
@@ -983,19 +1282,15 @@ const STORAGE = 'life-system-v2';
     const grid = $('calendarGrid');
     grid.innerHTML = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
       .map(day => `<div class="day-name">${day}</div>`).join('');
-    const first = new Date(year, month, 1);
-    const start = new Date(year, month, 1 - first.getDay());
-    for (let index = 0; index < 42; index++) {
-      const date = new Date(start);
-      date.setDate(start.getDate() + index);
+    for (const date of buildMonthGridDates(year, month)) {
       const key = iso(date);
       const events = state.events[key] || [];
       const taskCount = state.tasks.filter(task => task.date === key).length;
-      const hasDiary = Boolean(state.diary[key]?.feeling || state.diary[key]?.entry);
+      const hasDiary = hasDiaryEntry(state.diary[key]);
       const count = events.length + taskCount + Number(hasDiary);
       const day = document.createElement('div');
       day.className = `day ${date.getMonth() !== month ? 'other ' : ''}${key === today ? 'today ' : ''}${key === selectedDate ? 'selected' : ''}`;
-      day.innerHTML = `<button aria-label="${date.toLocaleDateString(undefined, { dateStyle: 'full' })}${count ? `, ${count} items` : ''}${hasDiary ? ', diary logged' : ''}"><span class="day-number">${date.getDate()}</span>${count ? `<span class="day-indicator">${events.length ? `<i class="event-indicator">${events.length}</i>` : ''}${taskCount ? `<i class="task-indicator">${taskCount}</i>` : ''}${hasDiary ? '<i class="diary-indicator" aria-label="Diary logged">✓</i>' : ''}</span>` : ''}</button>`;
+      day.innerHTML = `<button type="button" aria-label="${date.toLocaleDateString(undefined, { dateStyle: 'full' })}${count ? `, ${count} items` : ''}${hasDiary ? ', diary logged' : ''}"><span class="day-number">${date.getDate()}</span>${count ? `<span class="day-indicator">${events.length ? `<i class="event-indicator">${events.length}</i>` : ''}${taskCount ? `<i class="task-indicator">${taskCount}</i>` : ''}${hasDiary ? '<i class="diary-indicator" aria-label="Diary logged">✓</i>' : ''}</span>` : ''}</button>`;
       day.onclick = () => {
         selectedDate = key;
         renderCalendar();
@@ -1006,11 +1301,11 @@ const STORAGE = 'life-system-v2';
     const events = state.events[selectedDate] || [];
     const tasks = state.tasks.map((task, index) => ({ task, index })).filter(({ task }) => task.date === selectedDate);
     const diaryEntry = state.diary[selectedDate];
-    $('diaryCalendarStatus').textContent = diaryEntry?.feeling || diaryEntry?.entry
+    $('diaryCalendarStatus').textContent = hasDiaryEntry(diaryEntry)
       ? `Diary: Logged${diaryEntry.feeling ? ` · Feeling ${diaryEntry.feeling.toLowerCase()}` : ''}`
       : 'Diary: Not logged yet';
     $('eventList').replaceChildren();
-    if (diaryEntry?.feeling || diaryEntry?.entry) {
+    if (hasDiaryEntry(diaryEntry)) {
       const item = document.createElement('li');
       item.className = 'calendar-diary';
       const details = document.createElement('span');
@@ -1029,7 +1324,7 @@ const STORAGE = 'life-system-v2';
     }
     events.forEach((event, index) => {
       const item = document.createElement('li');
-      item.innerHTML = `<span>${escapeHtml(event)} <span class="badge event-badge">Event</span></span><button class="icon" aria-label="Delete event">×</button>`;
+      item.innerHTML = `<span>${escapeHtml(event)} <span class="badge event-badge">Event</span></span><button type="button" class="icon" aria-label="Delete event">×</button>`;
       item.querySelector('button').onclick = () => deleteEvent(index);
       $('eventList').appendChild(item);
     });
@@ -1127,7 +1422,7 @@ const STORAGE = 'life-system-v2';
     list.replaceChildren(...state.inventory.map((entry, index) => {
       const item = document.createElement('li');
       item.className = 'inventory-item';
-      item.innerHTML = `<div><strong>${escapeHtml(entry.name)}</strong><span class="badge category-${entry.category.toLowerCase()}">${escapeHtml(entry.category)}</span></div><button class="icon" aria-label="Remove ${escapeHtml(entry.name)}">×</button>`;
+      item.innerHTML = `<div><strong>${escapeHtml(entry.name)}</strong><span class="badge ${inventoryCategoryClass(entry.category)}">${escapeHtml(entry.category)}</span></div><button type="button" class="icon" aria-label="Remove ${escapeHtml(entry.name)}">×</button>`;
       item.querySelector('button').onclick = () => {
         state.inventory.splice(index, 1);
         save();
@@ -1196,24 +1491,24 @@ const STORAGE = 'life-system-v2';
   });
 
   function renderHabits() {
-    const weekStart = new Date();
-    weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
-    const weekDates = Array.from({ length: 7 }, (_, index) => {
-      const date = new Date(weekStart);
-      date.setDate(weekStart.getDate() + index);
-      return date;
-    });
+    renderDashboardSuggestions();
+    if ($('goalGroups')) renderJournalDirectory();
+    const reference = localDate(habitViewDate) || localDate(today);
+    habitViewDate = iso(reference);
+    const weekStart = addDays(reference, -((reference.getDay() + 6) % 7));
+    const weekDates = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
     const weekKeys = weekDates.map(iso);
     const dailyTotals = weekKeys.map(date =>
       state.habits.filter(habit => habit.checkins.includes(date)).length);
     const maxDailyTotal = Math.max(...dailyTotals, 1);
     const weeklyCheckins = dailyTotals.reduce((total, count) => total + count, 0);
-    const goalsMet = state.habits.filter(habit =>
-      habit.checkins.filter(date => weekKeys.includes(date)).length >= habit.weeklyTarget).length;
+    const weeklyHabits = state.habits.filter(habit => habit.cadence === 'weekly');
+    const goalsMet = weeklyHabits.filter(habit =>
+      habit.checkins.filter(date => weekKeys.includes(date)).length >= habit.target).length;
 
     $('habitWeekLabel').textContent = `${weekDates[0].toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${weekDates[6].toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-    $('habitWeekSummary').textContent = `${weeklyCheckins} ${weeklyCheckins === 1 ? 'check-in' : 'check-ins'} · ${goalsMet} of ${state.habits.length} ${state.habits.length === 1 ? 'goal' : 'goals'} reached`;
-    $('habitWeekChart').setAttribute('aria-label', `This week: ${weeklyCheckins} check-ins across ${state.habits.length} habits`);
+    $('habitWeekSummary').textContent = `${weeklyCheckins} ${weeklyCheckins === 1 ? 'check-in' : 'check-ins'} · ${goalsMet} of ${weeklyHabits.length} weekly goals reached`;
+    $('habitWeekChart').setAttribute('aria-label', `Selected week: ${weeklyCheckins} check-ins across ${state.habits.length} habits`);
     $('habitWeekChart').replaceChildren(...weekDates.map((date, index) => {
       const column = document.createElement('div');
       column.className = `habit-chart-day${weekKeys[index] === today ? ' is-today' : ''}`;
@@ -1230,17 +1525,46 @@ const STORAGE = 'life-system-v2';
       return column;
     }));
 
+    $('habitViewDate').value = habitViewDate;
+    $('habitViewDate').max = today;
+    const selectedDateText = reference.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    $('habitViewRange').textContent = `Viewing periods around ${selectedDateText}.`;
+
     const list = $('habitList');
     if (!state.habits.length) {
       const empty = document.createElement('li');
       empty.className = 'habit-empty muted';
-      empty.textContent = 'Add a habit to start your flexible weekly routine.';
+      empty.textContent = 'Add a habit to start tracking your routines.';
       list.replaceChildren(empty);
       return;
     }
 
-    list.replaceChildren(...state.habits.map((habit, index) => {
-      const weekCount = habit.checkins.filter(date => weekKeys.includes(date)).length;
+    const query = $('habitSearch').value.trim().toLocaleLowerCase();
+    const matchingHabits = state.habits.map((habit, index) => ({
+      habit,
+      index,
+      range: getHabitRange(habit, habitViewDate, today)
+    })).filter(({ habit }) =>
+      (habitFilter === 'all' || habit.cadence === habitFilter)
+      && (!query || habit.name.toLocaleLowerCase().includes(query)));
+
+    if (!matchingHabits.length) {
+      const empty = document.createElement('li');
+      empty.className = 'habit-empty muted';
+      empty.textContent = query ? 'No habits match your search.' : `No ${habitFilter} habits yet.`;
+      list.replaceChildren(empty);
+      return;
+    }
+
+    const formatDate = dateKey => localDate(dateKey)?.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }) || dateKey;
+    list.replaceChildren(...matchingHabits.map(({ habit, index, range }) => {
+      const periodCheckins = habit.checkins.filter(date =>
+        date >= range.startKey && date <= range.endKey);
+      const periodCount = periodCheckins.length;
       const item = document.createElement('li');
       item.className = 'habit-item';
 
@@ -1249,69 +1573,155 @@ const STORAGE = 'life-system-v2';
       const name = document.createElement('strong');
       name.className = 'habit-name';
       name.textContent = habit.name;
-      const goal = document.createElement('label');
-      goal.className = 'habit-goal';
-      goal.textContent = 'Weekly goal';
-      const target = document.createElement('select');
-      target.setAttribute('aria-label', `Weekly goal for ${habit.name}`);
-      for (let count = 1; count <= 7; count++) {
-        const option = document.createElement('option');
-        option.value = String(count);
-        option.textContent = `${count} ${count === 1 ? 'time' : 'times'}`;
-        option.selected = count === habit.weeklyTarget;
-        target.appendChild(option);
-      }
-      target.addEventListener('change', () => {
-        habit.weeklyTarget = Number(target.value);
+      const cadence = document.createElement('span');
+      cadence.className = 'habit-cadence';
+      cadence.textContent = habitCadenceLabel(habit);
+      const editDetails = document.createElement('details');
+      editDetails.className = 'habit-edit-details';
+      const editSummary = document.createElement('summary');
+      editSummary.textContent = 'Edit schedule';
+      const editForm = document.createElement('form');
+      editForm.className = 'habit-edit-form';
+      editForm.innerHTML = `<label>Name<input name="name" value="${escapeHtml(habit.name)}" maxlength="80" required></label><label>Schedule<select name="cadence">${[['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['yearly', 'Yearly'], ['custom', 'Custom interval']].map(([value, label]) => `<option value="${value}"${habit.cadence === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label><label>Goal<input name="target" type="number" min="1" max="10000" step="1" value="${habit.target}" required></label><div class="habit-edit-custom-fields" ${habit.cadence === 'custom' ? '' : 'hidden'}><label>Every<input name="interval" type="number" min="1" max="365" step="1" value="${habit.interval}" required ${habit.cadence === 'custom' ? '' : 'disabled'}></label><label>Interval<select name="intervalUnit" ${habit.cadence === 'custom' ? '' : 'disabled'}>${[['days', 'Days'], ['weeks', 'Weeks'], ['months', 'Months'], ['years', 'Years']].map(([value, label]) => `<option value="${value}"${habit.intervalUnit === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div><label>Starts<input name="startDate" type="date" value="${escapeHtml(habit.startDate)}"></label><label>Ends<input name="endDate" type="date" value="${escapeHtml(habit.endDate)}"></label><div class="habit-edit-actions"><button type="submit">Save schedule</button><button type="button" class="habit-edit-cancel">Cancel</button></div>`;
+      const toggleEditCustomFields = () => {
+        const isCustom = editForm.elements.cadence.value === 'custom';
+        const customFields = editForm.querySelector('.habit-edit-custom-fields');
+        customFields.hidden = !isCustom;
+        customFields.querySelectorAll('input, select').forEach(field => { field.disabled = !isCustom; });
+      };
+      editForm.elements.cadence.addEventListener('change', toggleEditCustomFields);
+      editForm.addEventListener('submit', event => {
+        event.preventDefault();
+        const startDate = editForm.elements.startDate.value;
+        const endDate = editForm.elements.endDate.value;
+        if (startDate && endDate && startDate > endDate) {
+          editForm.elements.endDate.setCustomValidity('End date must be on or after the start date.');
+          editForm.elements.endDate.reportValidity();
+          return;
+        }
+        editForm.elements.endDate.setCustomValidity('');
+        const target = Number(editForm.elements.target.value);
+        const interval = Number(editForm.elements.interval.value);
+        if (!Number.isInteger(target) || target < 1 || target > 10000) {
+          editForm.elements.target.focus();
+          return;
+        }
+        if (editForm.elements.cadence.value === 'custom'
+          && (!Number.isInteger(interval) || interval < 1 || interval > 365)) {
+          editForm.elements.interval.focus();
+          return;
+        }
+        habit.name = editForm.elements.name.value.trim();
+        habit.cadence = editForm.elements.cadence.value;
+        habit.target = target;
+        habit.interval = interval;
+        habit.intervalUnit = editForm.elements.intervalUnit.value;
+        habit.startDate = startDate;
+        habit.endDate = endDate;
         save();
         renderHabits();
       });
-      goal.appendChild(target);
+      editForm.querySelector('.habit-edit-cancel').addEventListener('click', () => {
+        editDetails.open = false;
+      });
+      editDetails.append(editSummary, editForm);
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'icon habit-delete';
       remove.textContent = '×';
       remove.setAttribute('aria-label', `Delete ${habit.name}`);
-      remove.addEventListener('click', () => {
-        if (!window.confirm(`Delete "${habit.name}" and its check-in history?`)) return;
+      remove.addEventListener('click', () => requestInlineConfirmation(remove, () => {
         state.habits.splice(index, 1);
         save();
         renderHabits();
-      });
-      heading.append(name, goal, remove);
+      }));
+      heading.append(name, cadence, editDetails, remove);
 
       const count = document.createElement('p');
       count.className = 'habit-progress-label muted';
-      count.textContent = weekCount >= habit.weeklyTarget
-        ? `${weekCount} check-ins · Weekly goal reached`
-        : `${weekCount} of ${habit.weeklyTarget} this week · ${habit.weeklyTarget - weekCount} to go, at your pace`;
+      const periodName = habit.cadence === 'custom'
+        ? 'interval' : { daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' }[habit.cadence];
+      count.textContent = !range.active
+        ? `Not active on ${formatDate(habitViewDate)} · ${formatDate(range.startKey)} – ${formatDate(range.endKey)}`
+        : periodCount >= habit.target
+          ? `${periodCount} check-ins · Goal reached · ${formatDate(range.startKey)} – ${formatDate(range.endKey)}`
+          : `${periodCount} of ${habit.target} this ${periodName} · ${habit.target - periodCount} to go · ${formatDate(range.startKey)} – ${formatDate(range.endKey)}`;
       const progress = document.createElement('div');
       progress.className = 'bar habit-progress';
       progress.setAttribute('role', 'progressbar');
-      progress.setAttribute('aria-label', `${habit.name} weekly goal progress`);
+      progress.setAttribute('aria-label', `${habit.name} ${habitCadenceLabel(habit)} goal progress`);
       progress.setAttribute('aria-valuemin', '0');
-      progress.setAttribute('aria-valuemax', String(habit.weeklyTarget));
-      progress.setAttribute('aria-valuenow', String(Math.min(weekCount, habit.weeklyTarget)));
+      progress.setAttribute('aria-valuemax', String(habit.target));
+      progress.setAttribute('aria-valuenow', String(Math.min(periodCount, habit.target)));
       const fill = document.createElement('i');
-      fill.style.width = `${Math.min(weekCount / habit.weeklyTarget * 100, 100)}%`;
+      fill.style.width = `${Math.min(periodCount / habit.target * 100, 100)}%`;
       progress.appendChild(fill);
 
       const days = document.createElement('div');
-      days.className = 'habit-week-days';
-      weekDates.forEach((date, dayIndex) => {
-        const dateKey = weekKeys[dayIndex];
+      days.className = `habit-checkin-grid${habit.cadence === 'monthly' ? ' is-month' : ''}`;
+      const dayButtons = [];
+      if (habit.cadence === 'daily') {
+        dayButtons.push(reference);
+      } else if (habit.cadence === 'weekly') {
+        weekDates.forEach(date => dayButtons.push(date));
+      } else if (habit.cadence === 'monthly') {
+        const monthStart = new Date(reference.getFullYear(), reference.getMonth(), 1);
+        const monthLength = new Date(reference.getFullYear(), reference.getMonth() + 1, 0).getDate();
+        ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach(day => {
+          const label = document.createElement('span');
+          label.className = 'habit-calendar-weekday';
+          label.textContent = day;
+          days.appendChild(label);
+        });
+        for (let index = 0; index < monthStart.getDay(); index++) {
+          const blank = document.createElement('span');
+          blank.className = 'habit-calendar-empty';
+          days.appendChild(blank);
+        }
+        for (let day = 1; day <= monthLength; day++) {
+          dayButtons.push(new Date(reference.getFullYear(), reference.getMonth(), day));
+        }
+      } else if (habit.cadence === 'custom') {
+        const intervalDays = Math.round((range.end.getTime() - range.start.getTime()) / 86400000) + 1;
+        if (intervalDays <= 31) {
+          for (let offset = 0; offset < intervalDays; offset++) {
+            dayButtons.push(addDays(range.start, offset));
+          }
+        }
+      } else {
+        days.classList.add('is-year');
+        for (let month = 0; month < 12; month++) {
+          const monthStart = new Date(reference.getFullYear(), month, 1);
+          const monthEnd = new Date(reference.getFullYear(), month + 1, 0);
+          const monthCount = habit.checkins.filter(date =>
+            date >= iso(monthStart) && date <= iso(monthEnd)
+            && date >= range.startKey && date <= range.endKey).length;
+          const summary = document.createElement('span');
+          summary.className = 'habit-month-summary';
+          summary.textContent = `${monthStart.toLocaleDateString(undefined, { month: 'short' })} · ${monthCount}`;
+          days.appendChild(summary);
+        }
+      }
+
+      dayButtons.forEach(date => {
+        const dateKey = iso(date);
         const complete = habit.checkins.includes(dateKey);
         const button = document.createElement('button');
         button.type = 'button';
         button.className = `habit-day-toggle${complete ? ' is-complete' : ''}${dateKey === today ? ' is-today' : ''}`;
-        button.disabled = dateKey > today;
+        button.disabled = dateKey > today || dateKey < range.startKey || dateKey > range.endKey;
         button.setAttribute('aria-pressed', String(complete));
         button.setAttribute('aria-label', `${complete ? 'Remove' : 'Log'} ${habit.name} for ${date.toLocaleDateString(undefined, { dateStyle: 'full' })}`);
-        const dayLabel = document.createElement('span');
-        dayLabel.textContent = date.toLocaleDateString(undefined, { weekday: 'short' });
         const mark = document.createElement('strong');
-        mark.textContent = complete ? '✓' : date.getDate().toString();
-        button.append(dayLabel, mark);
+        if (habit.cadence === 'monthly') {
+          mark.textContent = complete ? '✓' : date.getDate().toString();
+        } else {
+          const dayLabel = document.createElement('span');
+          dayLabel.textContent = date.toLocaleDateString(undefined, { weekday: 'short' });
+          mark.textContent = complete ? '✓' : date.getDate().toString();
+          button.appendChild(dayLabel);
+        }
+        button.appendChild(mark);
         button.addEventListener('click', () => {
           if (complete) {
             habit.checkins = habit.checkins.filter(entry => entry !== dateKey);
@@ -1324,32 +1734,645 @@ const STORAGE = 'life-system-v2';
         days.appendChild(button);
       });
 
-      item.append(heading, count, progress, days);
+      const logForm = document.createElement('form');
+      logForm.className = 'habit-log-form';
+      logForm.innerHTML = '<label>Log date<input name="date" type="date" required></label><button type="submit">Log check-in</button>';
+      const logDate = logForm.elements.date;
+      const maxLogDate = range.endKey < today ? range.endKey : today;
+      logDate.min = range.startKey;
+      logDate.max = maxLogDate;
+      logDate.value = habitViewDate >= range.startKey && habitViewDate <= maxLogDate
+        ? habitViewDate : range.startKey;
+      const canLogInRange = range.active && maxLogDate >= range.startKey;
+      logDate.disabled = !canLogInRange;
+      logForm.querySelector('button').disabled = !canLogInRange;
+      logForm.addEventListener('submit', event => {
+        event.preventDefault();
+        const date = logDate.value;
+        if (!date || date < range.startKey || date > range.endKey || date > today) return;
+        if (!habit.checkins.includes(date)) {
+          habit.checkins.push(date);
+          habit.checkins.sort();
+          save();
+          renderHabits();
+        }
+      });
+
+      item.append(heading, count, progress, days, logForm);
       return item;
     }));
   }
+
+  function updateHabitFormFields() {
+    const cadence = $('habitCadence').value;
+    const isCustom = cadence === 'custom';
+    $('habitCustomFields').hidden = !isCustom;
+    $('habitCustomFields').querySelectorAll('input, select').forEach(field => { field.disabled = !isCustom; });
+    $('habitTargetUnit').textContent = isCustom
+      ? 'times / interval'
+      : `times / ${{ daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' }[cadence]}`;
+  }
+
+  $('newHabitButton').addEventListener('click', () => {
+    $('habitForm').hidden = false;
+    $('habitName').focus();
+  });
+  $('cancelHabitForm').addEventListener('click', () => {
+    $('habitForm').reset();
+    $('habitTarget').value = '3';
+    $('habitForm').hidden = true;
+    updateHabitFormFields();
+  });
+  $('habitCadence').addEventListener('change', updateHabitFormFields);
+  updateHabitFormFields();
+  document.querySelectorAll('[data-habit-filter]').forEach(button => {
+    button.addEventListener('click', () => {
+      habitFilter = button.dataset.habitFilter;
+      document.querySelectorAll('[data-habit-filter]').forEach(filter =>
+        filter.setAttribute('aria-pressed', String(filter === button)));
+      renderHabits();
+    });
+  });
+  $('habitSearch').addEventListener('input', renderHabits);
+  $('habitViewDate').addEventListener('change', () => {
+    habitViewDate = $('habitViewDate').value || today;
+    renderHabits();
+  });
 
   $('habitForm').addEventListener('submit', event => {
     event.preventDefault();
     const name = $('habitName').value.trim();
     if (!name) return;
+    const cadence = $('habitCadence').value;
+    const target = Number($('habitTarget').value);
+    const interval = Number($('habitInterval').value);
+    const startDate = $('habitStartDate').value || (cadence === 'custom' ? today : '');
+    const endDate = $('habitEndDate').value;
+    if (!Number.isInteger(target) || target < 1 || target > 10000) {
+      $('habitTarget').focus();
+      return;
+    }
+    if (cadence === 'custom' && (!Number.isInteger(interval) || interval < 1 || interval > 365)) {
+      $('habitInterval').focus();
+      return;
+    }
+    if (startDate && endDate && startDate > endDate) {
+      $('habitEndDate').setCustomValidity('End date must be on or after the start date.');
+      $('habitEndDate').reportValidity();
+      return;
+    }
+    $('habitEndDate').setCustomValidity('');
     state.habits.push({
       id: createId(),
       name,
-      weeklyTarget: Number($('habitWeeklyTarget').value),
+      cadence,
+      target,
+      interval,
+      intervalUnit: $('habitIntervalUnit').value,
+      startDate,
+      endDate,
       checkins: []
     });
-    $('habitName').value = '';
+    $('habitForm').reset();
+    $('habitTarget').value = '3';
+    $('habitForm').hidden = true;
+    updateHabitFormFields();
     save();
     renderHabits();
-    $('habitName').focus();
   });
+
+  function renderJournalDirectory() {
+    renderDashboardSuggestions();
+    const goalPeriods = [['daily', 'Daily goals'], ['weekly', 'Weekly goals'], ['monthly', 'Monthly goals'], ['yearly', 'Yearly goals']];
+    $('goalGroups').replaceChildren(...goalPeriods.map(([period, title]) => {
+      const section = document.createElement('section');
+      section.className = 'directory-group';
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      const list = document.createElement('ul');
+      list.className = 'directory-list';
+      const goals = state.goals.filter(goal => goal.period === period);
+      if (!goals.length) {
+        const empty = document.createElement('li');
+        empty.className = 'directory-empty';
+        empty.textContent = 'No goals here yet.';
+        list.append(empty);
+      }
+      goals.forEach(goal => {
+        const item = document.createElement('li');
+        item.className = 'directory-item';
+        const details = document.createElement('div');
+        details.className = 'directory-item-details';
+        const name = document.createElement('strong');
+        name.textContent = goal.name;
+        details.append(name);
+        if (goal.category || goal.target) {
+          const extra = document.createElement('span');
+          extra.textContent = [goal.category, goal.target].filter(Boolean).join(' · ');
+          details.append(extra);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'directory-actions';
+        actions.append(
+          createDirectoryAction('Edit goal', 'Edit', () => editGoal(goal)),
+          createDirectoryAction('Delete goal', 'Delete', button => requestInlineConfirmation(button, () => {
+            state.goals = state.goals.filter(item => item.id !== goal.id);
+            save();
+            renderJournalDirectory();
+          }))
+        );
+        item.append(details, actions);
+        list.append(item);
+      });
+      section.append(heading, list);
+      return section;
+    }));
+
+    const habitPeriods = [['daily', 'Daily habits'], ['weekly', 'Weekly habits'], ['monthly', 'Monthly habits'], ['yearly', 'Yearly habits'], ['custom', 'Custom interval habits']];
+    $('journalHabitGroups').replaceChildren(...habitPeriods.map(([period, title]) => {
+      const section = document.createElement('section');
+      section.className = 'directory-group';
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      const list = document.createElement('ul');
+      list.className = 'directory-list';
+      const habits = state.habits.filter(habit => habit.cadence === period);
+      if (!habits.length) {
+        const empty = document.createElement('li');
+        empty.className = 'directory-empty';
+        empty.textContent = 'No habits here yet.';
+        list.append(empty);
+      }
+      habits.forEach(habit => {
+        const item = document.createElement('li');
+        item.className = 'directory-item';
+        const details = document.createElement('div');
+        details.className = 'directory-item-details';
+        const name = document.createElement('strong');
+        name.textContent = habit.name;
+        const cadence = habit.cadence === 'custom'
+          ? `Every ${habit.interval} ${habit.intervalUnit}`
+          : { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }[habit.cadence];
+        const target = document.createElement('span');
+        target.textContent = `${cadence} · ${habit.target} ${habit.target === 1 ? 'time' : 'times'}`;
+        details.append(name, target);
+        if (habit.category) {
+          const category = document.createElement('span');
+          category.className = 'directory-category';
+          category.textContent = habit.category;
+          details.append(category);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'directory-actions';
+        actions.append(
+          createDirectoryAction('Edit habit', 'Edit', () => editDirectoryHabit(habit)),
+          createDirectoryAction('Delete habit', 'Delete', button => requestInlineConfirmation(button, () => {
+            state.habits = state.habits.filter(item => item.id !== habit.id);
+            save();
+            renderJournalDirectory();
+            renderHabits();
+          }))
+        );
+        item.append(details, actions);
+        list.append(item);
+      });
+      section.append(heading, list);
+      return section;
+    }));
+  }
+
+  function createDirectoryAction(label, text, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'text-button';
+    button.textContent = text;
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', () => action(button));
+    return button;
+  }
+
+  function editGoal(goal) {
+    editingGoalId = goal.id;
+    $('goalName').value = goal.name;
+    $('goalPeriod').value = goal.period;
+    $('goalCategory').value = goal.category;
+    $('goalTarget').value = goal.target;
+    $('goalForm').hidden = false;
+    $('goalSaveButton').textContent = 'Save goal';
+    $('goalName').focus();
+  }
+
+  function editDirectoryHabit(habit) {
+    editingDirectoryHabitId = habit.id;
+    $('directoryHabitName').value = habit.name;
+    $('directoryHabitCadence').value = habit.cadence;
+    $('directoryHabitTarget').value = habit.target;
+    $('directoryHabitCategory').value = habit.category;
+    $('directoryHabitIntervalCount').value = habit.interval;
+    $('directoryHabitIntervalUnit').value = habit.intervalUnit;
+    $('directoryHabitForm').hidden = false;
+    $('directoryHabitSaveButton').textContent = 'Save habit';
+    updateDirectoryHabitFields();
+    $('directoryHabitName').focus();
+  }
+
+  function updateDirectoryHabitFields() {
+    const custom = $('directoryHabitCadence').value === 'custom';
+    $('directoryHabitCustomFields').hidden = !custom;
+    $('directoryHabitCustomFields').querySelectorAll('input, select').forEach(field => { field.disabled = !custom; });
+  }
+
+  function financeCurrency(amount) {
+    return formatCurrency(amount, state.financeCurrency);
+  }
+
+  function renderFinanceChart(periods) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    const width = 720;
+    const height = 300;
+    const left = 64;
+    const right = 18;
+    const top = 18;
+    const bottom = 42;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const values = periods.map(period => {
+      const entries = state.financeTransactions.filter(item => item.date >= period.start && item.date <= period.end);
+      return {
+        ...period,
+        income: entries.filter(item => item.type === 'income').reduce((sum, item) => sum + item.amount, 0),
+        expenses: entries.filter(item => item.type === 'expense').reduce((sum, item) => sum + item.amount, 0)
+      };
+    });
+    const maximum = Math.max(1, ...values.flatMap(item => [item.income, item.expenses]));
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Income and expenses over time');
+    for (let index = 0; index <= 4; index += 1) {
+      const y = top + plotHeight * index / 4;
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', left);
+      line.setAttribute('x2', width - right);
+      line.setAttribute('y1', y);
+      line.setAttribute('y2', y);
+      line.setAttribute('class', 'finance-grid-line');
+      svg.append(line);
+      const label = document.createElementNS(svgNS, 'text');
+      label.setAttribute('x', left - 8);
+      label.setAttribute('y', y + 4);
+      label.setAttribute('text-anchor', 'end');
+      label.setAttribute('class', 'finance-axis-label');
+      label.textContent = (maximum * (4 - index) / 4).toLocaleString(undefined, { maximumFractionDigits: 0 });
+      svg.append(label);
+    }
+    const slot = plotWidth / values.length;
+    const barWidth = Math.min(24, slot * 0.28);
+    values.forEach((item, index) => {
+      const center = left + slot * (index + 0.5);
+      [
+        { value: item.income, offset: -barWidth / 2, className: 'finance-income-bar' },
+        { value: item.expenses, offset: barWidth / 2, className: 'finance-expense-bar' }
+      ].forEach(bar => {
+        const barHeight = bar.value / maximum * plotHeight;
+        const rect = document.createElementNS(svgNS, 'rect');
+        rect.setAttribute('x', center + bar.offset);
+        rect.setAttribute('y', top + plotHeight - barHeight);
+        rect.setAttribute('width', barWidth);
+        rect.setAttribute('height', Math.max(barHeight, 1));
+        rect.setAttribute('rx', 4);
+        rect.setAttribute('class', bar.className);
+        svg.append(rect);
+      });
+      const label = document.createElementNS(svgNS, 'text');
+      label.setAttribute('x', center);
+      label.setAttribute('y', height - 12);
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('class', 'finance-axis-label');
+      label.textContent = item.label;
+      svg.append(label);
+    });
+    return svg;
+  }
+
+  function renderFinanceProjects(transactions) {
+    const projects = new Map();
+    transactions.filter(item => item.project.trim()).forEach(transaction => {
+      const name = transaction.project.trim();
+      if (!projects.has(name)) projects.set(name, { name, income: 0, expenses: 0 });
+      projects.get(name)[transaction.type === 'income' ? 'income' : 'expenses'] += transaction.amount;
+    });
+    const entries = Array.from(projects.values()).sort((a, b) => (b.income - b.expenses) - (a.income - a.expenses));
+    const list = $('financeProjectList');
+    if (!entries.length) {
+      list.innerHTML = '<p class="finance-empty">Add a project or venture to an entry to see its ROI.</p>';
+      return;
+    }
+    list.replaceChildren(...entries.map(project => {
+      const card = document.createElement('article');
+      card.className = 'finance-project';
+      const roi = project.expenses ? (project.income - project.expenses) / project.expenses * 100 : null;
+      const heading = document.createElement('div');
+      heading.className = 'finance-project-summary';
+      const name = document.createElement('strong');
+      name.textContent = project.name;
+      const returnLabel = document.createElement('span');
+      returnLabel.className = roi !== null && roi < 0 ? 'negative' : 'positive';
+      returnLabel.textContent = roi === null ? 'No expenses' : `${roi >= 0 ? '+' : ''}${roi.toFixed(1)}% ROI`;
+      heading.append(name, returnLabel);
+      const totals = document.createElement('p');
+      totals.textContent = `${financeCurrency(project.income)} income · ${financeCurrency(project.expenses)} expenses`;
+      const net = document.createElement('span');
+      net.className = 'finance-project-net';
+      net.textContent = `Net ${financeCurrency(project.income - project.expenses)}`;
+      card.append(heading, totals, net);
+      return card;
+    }));
+  }
+
+  function renderFinance() {
+    renderDashboardSuggestions();
+    const monthInput = $('financeMonth');
+    const month = monthInput.value || today.slice(0, 7);
+    monthInput.value = month;
+    $('financeCurrency').value = state.financeCurrency;
+    const transactions = state.financeTransactions.filter(item => item.date.startsWith(month));
+    const income = transactions.filter(item => item.type === 'income').reduce((sum, item) => sum + item.amount, 0);
+    const expenses = transactions.filter(item => item.type === 'expense').reduce((sum, item) => sum + item.amount, 0);
+    const net = income - expenses;
+    const roi = expenses ? net / expenses * 100 : null;
+    $('financeTotalIncome').textContent = financeCurrency(income);
+    $('financeTotalExpenses').textContent = financeCurrency(expenses);
+    $('financeNetProfit').textContent = financeCurrency(net);
+    $('financeROI').textContent = roi === null ? '—' : `${roi >= 0 ? '+' : ''}${roi.toFixed(1)}%`;
+    $('financeROI').className = roi !== null && roi < 0 ? 'negative' : 'positive';
+    $('financeExpenseRatio').textContent = income ? `${(expenses / income * 100).toFixed(1)}% of income` : 'No income recorded';
+
+    const categoryFilter = $('financeCategoryFilter');
+    const selectedCategory = categoryFilter.value;
+    const categories = [...new Set(state.financeTransactions.map(item => item.category).filter(Boolean))].sort();
+    categoryFilter.replaceChildren(new Option('All categories', ''));
+    categories.forEach(category => categoryFilter.add(new Option(category, category)));
+    if (categories.includes(selectedCategory)) categoryFilter.value = selectedCategory;
+    const query = $('financeSearch').value.trim().toLowerCase();
+    const filtered = transactions.filter(item =>
+      (!categoryFilter.value || item.category === categoryFilter.value) &&
+      (!query || `${item.description} ${item.category} ${item.project}`.toLowerCase().includes(query)));
+    const table = $('financeTransactionList');
+    if (!filtered.length) {
+      const row = document.createElement('tr');
+      const empty = document.createElement('td');
+      empty.colSpan = 7;
+      empty.className = 'finance-empty';
+      empty.textContent = transactions.length ? 'No entries match those filters.' : 'No transactions this month yet.';
+      row.append(empty);
+      table.replaceChildren(row);
+    } else {
+      table.replaceChildren(...filtered.sort((a, b) => b.date.localeCompare(a.date)).map(transaction => {
+        const row = document.createElement('tr');
+        const projectItems = transactions.filter(item => item.project && item.project === transaction.project);
+        const projectIncome = projectItems.filter(item => item.type === 'income').reduce((sum, item) => sum + item.amount, 0);
+        const projectExpenses = projectItems.filter(item => item.type === 'expense').reduce((sum, item) => sum + item.amount, 0);
+        const projectROI = projectExpenses ? (projectIncome - projectExpenses) / projectExpenses * 100 : null;
+        row.innerHTML = `
+          <td>${escapeHtml(new Date(`${transaction.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))}</td>
+          <td><span class="finance-type ${transaction.type}">${transaction.type === 'income' ? 'Income' : 'Expense'}</span></td>
+          <td>${escapeHtml(transaction.description)}</td>
+          <td>${escapeHtml(transaction.category || '—')}</td>
+          <td class="${transaction.type === 'income' ? 'positive' : 'negative'}">${transaction.type === 'income' ? '+' : '−'}${escapeHtml(financeCurrency(transaction.amount))}</td>
+          <td>${projectROI === null ? '—' : `${projectROI >= 0 ? '+' : ''}${projectROI.toFixed(1)}%`}</td>
+          <td class="finance-row-actions">
+            <button type="button" class="text-button" data-finance-edit="${escapeHtml(transaction.id)}">Edit</button>
+            <button type="button" class="text-button danger" data-finance-delete="${escapeHtml(transaction.id)}">Delete</button>
+          </td>`;
+        return row;
+      }));
+      table.querySelectorAll('[data-finance-edit]').forEach(button => button.addEventListener('click', () =>
+        editFinanceTransaction(state.financeTransactions.find(item => item.id === button.dataset.financeEdit))));
+      table.querySelectorAll('[data-finance-delete]').forEach(button => button.addEventListener('click', () => {
+        const item = state.financeTransactions.find(transaction => transaction.id === button.dataset.financeDelete);
+        if (!item) return;
+        requestInlineConfirmation(button, () => {
+          state.financeTransactions = state.financeTransactions.filter(transaction => transaction.id !== item.id);
+          save();
+          renderFinance();
+        });
+      }));
+    }
+    $('financeChart').replaceChildren(renderFinanceChart(getFinancePeriods($('financeChartRange').value || 'monthly', month)));
+    const monthHistory = getFinancePeriods('monthly', month);
+    $('financeMonthHistory').replaceChildren(...monthHistory.map(period => {
+      const entries = state.financeTransactions.filter(item => item.date >= period.start && item.date <= period.end);
+      const monthIncome = entries.filter(item => item.type === 'income').reduce((sum, item) => sum + item.amount, 0);
+      const monthExpenses = entries.filter(item => item.type === 'expense').reduce((sum, item) => sum + item.amount, 0);
+      const monthROI = monthExpenses ? (monthIncome - monthExpenses) / monthExpenses * 100 : null;
+      const row = document.createElement('tr');
+      if (period.start.startsWith(month)) row.className = 'is-selected-month';
+      row.innerHTML = `
+        <td>${escapeHtml(new Date(`${period.start}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }))}</td>
+        <td class="positive">${escapeHtml(financeCurrency(monthIncome))}</td>
+        <td class="negative">${escapeHtml(financeCurrency(monthExpenses))}</td>
+        <td class="${monthROI !== null && monthROI < 0 ? 'negative' : 'positive'}">${monthROI === null ? '—' : `${monthROI >= 0 ? '+' : ''}${monthROI.toFixed(1)}%`}</td>`;
+      return row;
+    }));
+    renderFinanceProjects(transactions);
+  }
+
+  function editFinanceTransaction(transaction) {
+    if (!transaction) return;
+    editingFinanceId = transaction.id;
+    $('financeEntryType').value = transaction.type;
+    $('financeEntryDate').value = transaction.date;
+    $('financeEntryDescription').value = transaction.description;
+    $('financeEntryAmount').value = transaction.amount;
+    $('financeEntryCategory').value = transaction.category;
+    $('financeEntryProject').value = transaction.project;
+    $('financeEntryNotes').value = transaction.notes;
+    $('financeEntryForm').hidden = false;
+    $('financeEntrySaveButton').textContent = 'Save entry';
+    $('financeEntryDescription').focus();
+  }
+
+  function initializeFinance() {
+    $('financeMonth').value = today.slice(0, 7);
+    $('financeEntryDate').value = today;
+    $('financeNewEntry').addEventListener('click', () => {
+      editingFinanceId = '';
+      $('financeEntryForm').reset();
+      $('financeEntryDate').value = today;
+      $('financeEntrySaveButton').textContent = 'Add entry';
+      $('financeEntryForm').hidden = false;
+      $('financeEntryDescription').focus();
+    });
+    $('financeEntryCancel').addEventListener('click', () => {
+      editingFinanceId = '';
+      $('financeEntryForm').reset();
+      $('financeEntryDate').value = today;
+      $('financeEntryForm').hidden = true;
+      $('financeEntrySaveButton').textContent = 'Add entry';
+    });
+    $('financeEntryForm').addEventListener('submit', event => {
+      event.preventDefault();
+      const amount = Number($('financeEntryAmount').value);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        $('financeEntryAmount').focus();
+        return;
+      }
+      const entry = {
+        id: editingFinanceId || createId(),
+        type: $('financeEntryType').value,
+        date: $('financeEntryDate').value,
+        description: $('financeEntryDescription').value.trim(),
+        amount,
+        category: $('financeEntryCategory').value.trim(),
+        project: $('financeEntryProject').value.trim(),
+        notes: $('financeEntryNotes').value.trim()
+      };
+      if (!entry.date || !entry.description) return;
+      if (editingFinanceId) {
+        state.financeTransactions = state.financeTransactions.map(item => item.id === editingFinanceId ? entry : item);
+      } else {
+        state.financeTransactions.push(entry);
+      }
+      $('financeMonth').value = entry.date.slice(0, 7);
+      editingFinanceId = '';
+      $('financeEntryForm').reset();
+      $('financeEntryDate').value = today;
+      $('financeEntryForm').hidden = true;
+      $('financeEntrySaveButton').textContent = 'Add entry';
+      save();
+      renderFinance();
+    });
+    $('financeMonth').addEventListener('change', renderFinance);
+    $('financeCurrency').addEventListener('change', () => {
+      state.financeCurrency = $('financeCurrency').value;
+      save();
+      renderFinance();
+    });
+    $('financeChartRange').addEventListener('change', renderFinance);
+    $('financeSearch').addEventListener('input', renderFinance);
+    $('financeCategoryFilter').addEventListener('change', renderFinance);
+    $('financeExport').addEventListener('click', () => {
+      const month = $('financeMonth').value;
+      const query = $('financeSearch').value.trim().toLowerCase();
+      const category = $('financeCategoryFilter').value;
+      const entries = state.financeTransactions.filter(item =>
+        item.date.startsWith(month) &&
+        (!category || item.category === category) &&
+        (!query || `${item.description} ${item.category} ${item.project}`.toLowerCase().includes(query)));
+      const columns = ['Date', 'Type', 'Description', 'Category', 'Amount', 'Project', 'Notes'];
+      const csvCell = value => {
+        const text = String(value);
+        const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = [columns, ...entries.map(item => [
+        item.date, item.type, item.description, item.category, item.amount, item.project, item.notes
+      ])].map(row => row.map(csvCell).join(',')).join('\r\n');
+      const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `daylight-finances-${month}.csv`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  }
+
+  function initializeJournalDirectory() {
+    if (!$('goalGroups')) return;
+    $('newGoalButton').addEventListener('click', () => {
+      editingGoalId = '';
+      $('goalForm').reset();
+      $('goalSaveButton').textContent = 'Add goal';
+      $('goalForm').hidden = false;
+      $('goalName').focus();
+    });
+    $('goalCancelButton').addEventListener('click', () => {
+      editingGoalId = '';
+      $('goalForm').reset();
+      $('goalForm').hidden = true;
+      $('goalSaveButton').textContent = 'Add goal';
+    });
+    $('goalForm').addEventListener('submit', event => {
+      event.preventDefault();
+      const goal = {
+        id: editingGoalId || createId(),
+        name: $('goalName').value.trim(),
+        period: $('goalPeriod').value,
+        category: $('goalCategory').value.trim(),
+        target: $('goalTarget').value.trim()
+      };
+      if (!goal.name) return;
+      if (editingGoalId) state.goals = state.goals.map(item => item.id === editingGoalId ? goal : item);
+      else state.goals.push(goal);
+      editingGoalId = '';
+      $('goalForm').reset();
+      $('goalForm').hidden = true;
+      $('goalSaveButton').textContent = 'Add goal';
+      save();
+      renderJournalDirectory();
+    });
+    $('newDirectoryHabitButton').addEventListener('click', () => {
+      editingDirectoryHabitId = '';
+      $('directoryHabitForm').reset();
+      $('directoryHabitTarget').value = '3';
+      $('directoryHabitForm').hidden = false;
+      $('directoryHabitSaveButton').textContent = 'Add habit';
+      updateDirectoryHabitFields();
+      $('directoryHabitName').focus();
+    });
+    $('directoryHabitCancelButton').addEventListener('click', () => {
+      editingDirectoryHabitId = '';
+      $('directoryHabitForm').reset();
+      $('directoryHabitForm').hidden = true;
+      $('directoryHabitTarget').value = '3';
+      $('directoryHabitSaveButton').textContent = 'Add habit';
+      updateDirectoryHabitFields();
+    });
+    $('directoryHabitCadence').addEventListener('change', updateDirectoryHabitFields);
+    $('directoryHabitForm').addEventListener('submit', event => {
+      event.preventDefault();
+      const name = $('directoryHabitName').value.trim();
+      const target = Number($('directoryHabitTarget').value);
+      const cadence = $('directoryHabitCadence').value;
+      const interval = Number($('directoryHabitIntervalCount').value);
+      if (!name || !Number.isInteger(target) || target < 1 || target > 10000) return;
+      if (cadence === 'custom' && (!Number.isInteger(interval) || interval < 1 || interval > 365)) return;
+      const current = state.habits.find(item => item.id === editingDirectoryHabitId);
+      const habit = {
+        id: editingDirectoryHabitId || createId(),
+        name,
+        category: $('directoryHabitCategory').value.trim(),
+        cadence,
+        target,
+        interval: cadence === 'custom' ? interval : 1,
+        intervalUnit: $('directoryHabitIntervalUnit').value,
+        startDate: current?.startDate || (cadence === 'custom' ? today : ''),
+        endDate: current?.endDate || '',
+        checkins: current?.checkins || []
+      };
+      if (editingDirectoryHabitId) state.habits = state.habits.map(item => item.id === editingDirectoryHabitId ? habit : item);
+      else state.habits.push(habit);
+      editingDirectoryHabitId = '';
+      $('directoryHabitForm').reset();
+      $('directoryHabitTarget').value = '3';
+      $('directoryHabitForm').hidden = true;
+      $('directoryHabitSaveButton').textContent = 'Add habit';
+      updateDirectoryHabitFields();
+      save();
+      renderJournalDirectory();
+      renderHabits();
+    });
+    renderJournalDirectory();
+  }
 
   function renderSkills() {
     const list = $('skillList');
     list.replaceChildren(...state.skills.map((skill, index) => {
       const item = document.createElement('li');
-      item.innerHTML = `<span>${escapeHtml(skill)}</span><button class="icon" aria-label="Remove ${escapeHtml(skill)}">×</button>`;
+      item.innerHTML = `<span>${escapeHtml(skill)}</span><button type="button" class="icon" aria-label="Remove ${escapeHtml(skill)}">×</button>`;
       item.querySelector('button').onclick = () => {
         state.skills.splice(index, 1);
         save();
@@ -1385,69 +2408,7 @@ const STORAGE = 'life-system-v2';
     return note.content.split(/\r?\n/).map(line => `<p>${escapeHtml(line) || '<br>'}</p>`).join('');
   }
 
-  function sanitizeNoteContent(value, attachments = []) {
-    const allowedTags = new Set([
-      'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'mark', 'ul', 'ol', 'li',
-      'h2', 'h3', 'blockquote', 'pre', 'code', 'table', 'thead', 'tbody', 'tr',
-      'th', 'td', 'div', 'span', 'a', 'img', 'input'
-    ]);
-    const blockedTags = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form']);
-    const noteAttachmentIds = new Set(attachments.map(attachment => attachment.id));
-    const parsed = document.createElement('template');
-    parsed.innerHTML = String(value || '');
-    const output = document.createElement('div');
-    const appendSafe = (source, target) => {
-      [...source.childNodes].forEach(node => {
-        if (node.nodeType === Node.TEXT_NODE) {
-          target.appendChild(document.createTextNode(node.nodeValue || ''));
-          return;
-        }
-        if (node.nodeType !== Node.ELEMENT_NODE) return;
-        const tag = node.tagName.toLowerCase();
-        if (blockedTags.has(tag)) return;
-        if (!allowedTags.has(tag)) {
-          appendSafe(node, target);
-          return;
-        }
-        if (tag === 'input' && node.getAttribute('type') !== 'checkbox') return;
-        const clean = document.createElement(tag);
-        if (tag === 'a') {
-          const noteId = node.getAttribute('data-note-id');
-          const attachmentId = node.getAttribute('data-attachment-id');
-          const href = node.getAttribute('href') || '';
-          if (noteId && findNoteById(noteId)) clean.dataset.noteId = noteId;
-          else if (attachmentId && noteAttachmentIds.has(attachmentId)) clean.dataset.attachmentId = attachmentId;
-          else if (href) {
-            try {
-              const protocol = new URL(href, location.href).protocol;
-              if (['http:', 'https:', 'mailto:'].includes(protocol)) {
-                clean.href = href;
-                clean.target = '_blank';
-                clean.rel = 'noopener noreferrer';
-              }
-            } catch (error) {
-              console.warn('Skipped an invalid note link:', error);
-            }
-          }
-        }
-        if (tag === 'img') {
-          const attachmentId = node.getAttribute('data-attachment-id');
-          if (!attachmentId || !noteAttachmentIds.has(attachmentId)) return;
-          clean.dataset.attachmentId = attachmentId;
-          clean.alt = node.getAttribute('alt') || '';
-        }
-        if (tag === 'input') {
-          clean.type = 'checkbox';
-          clean.dataset.checklist = 'true';
-          if (node.checked || node.hasAttribute('checked')) clean.setAttribute('checked', '');
-        }
-        appendSafe(node, clean);
-        target.appendChild(clean);
-      });
-    };
-    appendSafe(parsed.content, output);
-    return output.innerHTML;
-  }
+  const sanitizeNoteContent = createNoteSanitizer(findNoteById);
 
   function parseNoteTags(value) {
     return [...new Set(String(value || '').split(',').map(tag => tag.trim().replace(/^#/, '')).filter(Boolean))];
@@ -1627,11 +2588,8 @@ const STORAGE = 'life-system-v2';
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = 'Remove';
-      remove.addEventListener('click', () => {
-        if (window.confirm(`Remove "${attachment.name}" from this note?`)) {
-          void removeNoteAttachment(note, attachment);
-        }
-      });
+      remove.addEventListener('click', () =>
+        requestInlineConfirmation(remove, () => void removeNoteAttachment(note, attachment)));
       item.append(link, remove);
       return item;
     }));
@@ -1684,6 +2642,7 @@ const STORAGE = 'life-system-v2';
     clearTimeout(noteAutosaveTimer);
     noteAutosaveTimer = setTimeout(() => {
       save();
+      renderDashboardSuggestions();
       if (selectedNote.pageId === note.id || selectedNote.subpageId === note.id) {
         $('noteSaveStatus').textContent = 'Saved';
       }
@@ -1768,6 +2727,42 @@ const STORAGE = 'life-system-v2';
     if (unresolved) {
       $('noteSaveStatus').textContent = `${unresolved} wiki link${unresolved === 1 ? '' : 's'} could not be matched to a unique note title.`;
     }
+  }
+
+  function convertWikiLinkAtCaret(note) {
+    const editor = $('noteContent');
+    const selection = window.getSelection();
+    if (!selection?.rangeCount) return false;
+    const range = selection.getRangeAt(0);
+    const textNode = range.startContainer;
+    if (!range.collapsed || textNode.nodeType !== Node.TEXT_NODE
+      || !editor.contains(textNode) || textNode.parentElement.closest('a, code, pre')) return false;
+    const prefix = textNode.nodeValue.slice(0, range.startOffset);
+    const match = prefix.match(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
+    if (!match) return false;
+    const title = match[1].trim();
+    const targets = getAllNoteRecords().filter(({ note: candidate }) =>
+      candidate.title.toLocaleLowerCase() === title.toLocaleLowerCase());
+    if (targets.length !== 1) return false;
+
+    const start = range.startOffset - match[0].length;
+    const fragment = document.createDocumentFragment();
+    if (start) fragment.appendChild(document.createTextNode(textNode.nodeValue.slice(0, start)));
+    const link = document.createElement('a');
+    link.dataset.noteId = targets[0].note.id;
+    link.textContent = match[2]?.trim() || title;
+    fragment.appendChild(link);
+    const suffix = textNode.nodeValue.slice(range.startOffset);
+    if (suffix) fragment.appendChild(document.createTextNode(suffix));
+    textNode.replaceWith(fragment);
+
+    const caret = document.createRange();
+    caret.setStartAfter(link);
+    caret.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    scheduleNoteAutosave(note);
+    return true;
   }
 
   function noteAssetType(file) {
@@ -1876,9 +2871,11 @@ const STORAGE = 'life-system-v2';
       : `${uploaded} ${uploaded === 1 ? 'file' : 'files'} uploaded.`;
   }
 
-  $('noteContent').addEventListener('input', () => {
+  $('noteContent').addEventListener('input', event => {
     const { note } = getSelectedNote();
-    if (note) scheduleNoteAutosave(note);
+    if (!note) return;
+    const converted = event.data === ']' && convertWikiLinkAtCaret(note);
+    if (!converted) scheduleNoteAutosave(note);
   });
   $('noteContent').addEventListener('change', () => {
     const { note } = getSelectedNote();
@@ -1979,6 +2976,7 @@ const STORAGE = 'life-system-v2';
       return;
     }
     state.tasks.push({
+      id: createId(),
       text,
       date: '',
       time: '',
@@ -2044,6 +3042,7 @@ const STORAGE = 'life-system-v2';
   }
 
   function renderNotebooks() {
+    renderDashboardSuggestions();
     const tree = $('notebookTree');
     tree.replaceChildren();
     if (!state.notebooks.some(notebook => notebook.id === selectedNote.notebookId)) {
@@ -2099,8 +3098,7 @@ const STORAGE = 'life-system-v2';
       removeNotebook.textContent = '×';
       removeNotebook.title = 'Delete notebook';
       removeNotebook.setAttribute('aria-label', `Delete ${notebook.name}`);
-      removeNotebook.addEventListener('click', async () => {
-        if (!window.confirm(`Delete "${notebook.name}" and all of its pages?`)) return;
+      removeNotebook.addEventListener('click', () => requestInlineConfirmation(removeNotebook, async () => {
         const noteRecords = notebook.pages.flatMap(page => [page, ...page.subpages]);
         const attachments = noteRecords.flatMap(note => note.attachments);
         if (!await removeStoredNoteAttachments(attachments)) return;
@@ -2112,7 +3110,7 @@ const STORAGE = 'life-system-v2';
         save();
         renderNotebooks();
         renderTasks();
-      });
+      }));
       header.append(name, projectSummary, addPage, removeNotebook);
       group.appendChild(header);
 
@@ -2147,8 +3145,7 @@ const STORAGE = 'life-system-v2';
         removePage.textContent = '×';
         removePage.title = 'Delete page';
         removePage.setAttribute('aria-label', `Delete ${page.title}`);
-        removePage.addEventListener('click', async () => {
-          if (!window.confirm(`Delete "${page.title}" and its subpages?`)) return;
+        removePage.addEventListener('click', () => requestInlineConfirmation(removePage, async () => {
           const noteRecords = [page, ...page.subpages];
           const attachments = noteRecords.flatMap(note => note.attachments);
           if (!await removeStoredNoteAttachments(attachments)) return;
@@ -2160,7 +3157,7 @@ const STORAGE = 'life-system-v2';
           save();
           renderNotebooks();
           renderTasks();
-        });
+        }));
         row.append(selectPage, addSubpage, removePage);
         group.appendChild(row);
 
@@ -2182,8 +3179,7 @@ const STORAGE = 'life-system-v2';
           removeSubpage.textContent = '×';
           removeSubpage.title = 'Delete subpage';
           removeSubpage.setAttribute('aria-label', `Delete ${subpage.title}`);
-          removeSubpage.addEventListener('click', async () => {
-            if (!window.confirm(`Delete "${subpage.title}"?`)) return;
+          removeSubpage.addEventListener('click', () => requestInlineConfirmation(removeSubpage, async () => {
             if (!await removeStoredNoteAttachments(subpage.attachments)) return;
             page.subpages = page.subpages.filter(entry => entry.id !== subpage.id);
             unlinkDeletedNoteTasks([subpage.id]);
@@ -2191,7 +3187,7 @@ const STORAGE = 'life-system-v2';
             save();
             renderNotebooks();
             renderTasks();
-          });
+          }));
           subpageRow.append(selectSubpage, removeSubpage);
           group.appendChild(subpageRow);
         });
@@ -2236,10 +3232,42 @@ const STORAGE = 'life-system-v2';
     renderNotebooks();
     renderTasks();
   });
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, character => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
-    })[character]);
+  function resetInlineConfirmation(button) {
+    const pending = inlineConfirmations.get(button);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    inlineConfirmations.delete(button);
+    button.textContent = pending.text;
+    if (pending.ariaLabel === null) button.removeAttribute('aria-label');
+    else button.setAttribute('aria-label', pending.ariaLabel);
+    button.classList.remove('inline-confirm-pending');
+    pending.cancel.remove();
+  }
+
+  function requestInlineConfirmation(button, action) {
+    if (inlineConfirmations.has(button)) {
+      resetInlineConfirmation(button);
+      action();
+      return;
+    }
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'text-button inline-confirm-cancel';
+    cancel.textContent = 'Cancel';
+    cancel.setAttribute('aria-label', 'Cancel deletion');
+    const pending = {
+      text: button.textContent,
+      ariaLabel: button.getAttribute('aria-label'),
+      cancel,
+      timer: 0
+    };
+    inlineConfirmations.set(button, pending);
+    button.textContent = 'Confirm?';
+    button.setAttribute('aria-label', 'Confirm deletion');
+    button.classList.add('inline-confirm-pending');
+    button.after(cancel);
+    cancel.addEventListener('click', () => resetInlineConfirmation(button), { once: true });
+    pending.timer = window.setTimeout(() => resetInlineConfirmation(button), 6000);
   }
 
   function setAuthMessage(message) {
@@ -2247,106 +3275,72 @@ const STORAGE = 'life-system-v2';
   }
 
   function updateProfileAvatar(user) {
-    const image = $('profileAvatarImage');
-    const initials = $('profileInitials');
     const email = String(user?.email || '').trim();
     const photoUrl = user?.user_metadata?.avatar_url || user?.user_metadata?.picture;
-    initials.textContent = email ? email[0].toUpperCase() : 'D';
-    image.hidden = true;
-    initials.hidden = false;
-    image.onerror = () => {
+    const userId = user?.id;
+    const initialsText = email ? email[0].toUpperCase() : 'D';
+    const paint = url => {
+      const image = $('profileAvatarImage');
+      const initials = $('profileInitials');
+      initials.textContent = initialsText;
       image.hidden = true;
       initials.hidden = false;
-    };
-    if (photoUrl) {
-      image.onload = () => {
-        image.hidden = false;
-        initials.hidden = true;
+      image.onerror = () => {
+        image.hidden = true;
+        initials.hidden = false;
       };
-      image.src = photoUrl;
-    } else {
-      image.removeAttribute('src');
-    }
-  }
-
-  function initializeAppearance() {
-    const theme = $('themeSelect');
-    const font = $('fontSelect');
-    const textSize = $('textSize');
-    const textSizeValue = $('textSizeValue');
-    const settingsMenu = $('settingsMenu');
-    let saved = {};
-    try {
-      saved = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') || {};
-    } catch (error) {
-      console.warn('Could not read appearance settings:', error);
-    }
-
-    theme.value = ['paper', 'garden', 'night'].includes(saved.theme) ? saved.theme : 'paper';
-    font.value = ['friendly', 'classic', 'typewriter'].includes(saved.font) ? saved.font : 'friendly';
-    textSize.value = String(Math.min(20, Math.max(14, Number(saved.textSize) || 16)));
-
-    const applyAppearance = () => {
-      document.documentElement.dataset.theme = theme.value;
-      document.documentElement.dataset.font = font.value;
-      document.documentElement.style.setProperty('--text-size', `${textSize.value}px`);
-      textSizeValue.value = `${textSize.value} px`;
-      localStorage.setItem(APPEARANCE_KEY, JSON.stringify({
-        theme: theme.value,
-        font: font.value,
-        textSize: Number(textSize.value)
-      }));
+      if (url) {
+        image.onload = () => {
+          image.hidden = false;
+          initials.hidden = true;
+        };
+        image.src = url;
+      } else {
+        image.removeAttribute('src');
+      }
     };
+    paint(photoUrl);
 
-    theme.addEventListener('change', applyAppearance);
-    font.addEventListener('change', applyAppearance);
-    textSize.addEventListener('input', applyAppearance);
-    document.addEventListener('click', event => {
-      if (!settingsMenu.contains(event.target)) settingsMenu.open = false;
-    });
-    document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') settingsMenu.open = false;
-    });
-    applyAppearance();
+    const avatarPath = state.profile.avatarPath;
+    const isOwnedAvatar = userId && supabaseClient && avatarPath.startsWith(`${userId}/profile/`);
+    if (!isOwnedAvatar) return;
+
+    supabaseClient.storage.from(NOTE_ASSET_BUCKET).createSignedUrl(avatarPath, 3600)
+      .then(({ data, error }) => {
+        if (currentUser?.id !== userId) return;
+        if (error) throw error;
+        if (!data?.signedUrl) throw new Error('Storage did not return a signed image URL.');
+        paint(data.signedUrl);
+      })
+      .catch(error => {
+        console.error('Could not load profile photo:', error);
+        if (currentUser?.id === userId) {
+          const message = error instanceof Error ? error.message : String(error);
+          $('syncStatus').textContent = `Could not load profile photo: ${message}`;
+        }
+      });
   }
 
   function initializePwa() {
-    const installButton = $('installAppButton');
-    let installPrompt = null;
-
-    window.addEventListener('beforeinstallprompt', event => {
-      event.preventDefault();
-      installPrompt = event;
-      installButton.hidden = false;
-    });
-    installButton.addEventListener('click', async () => {
-      if (!installPrompt) return;
-      await installPrompt.prompt();
-      await installPrompt.userChoice;
-      installPrompt = null;
-      installButton.hidden = true;
-    });
-    window.addEventListener('appinstalled', () => {
-      installPrompt = null;
-      installButton.hidden = true;
-    });
-
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./service-worker.js?v=16')
+        navigator.serviceWorker.register('./service-worker.js?v=30')
           .catch(error => console.warn('Could not register the app service worker:', error));
       });
     }
   }
 
   async function loadUserState(user) {
+    if (!supabaseClient || !user) return false;
     const { data: row, error } = await supabaseClient
       .from('life_states')
-      .select('data')
+      .select('data, updated_at')
       .eq('user_id', user.id)
       .maybeSingle();
     if (error) throw error;
     if (currentUser?.id !== user.id) return false;
+    remoteUpdatedAt = row?.updated_at || null;
+    syncConflict = null;
 
     if (row?.data) {
       state = normalizeState(row.data);
@@ -2362,13 +3356,27 @@ const STORAGE = 'life-system-v2';
       shouldSave = true;
     }
     if (shouldSave) {
+      const { data: currentRow, error: readError } = await supabaseClient.from('life_states')
+        .select('data, updated_at')
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (currentUser?.id !== user.id) return false;
+      if (currentRow && isRemoteVersionNewer(currentRow.updated_at, remoteUpdatedAt)) {
+        persistLocalState();
+        applyStateToPage();
+        showSyncConflict(currentRow, user.id);
+        return true;
+      }
+      const updatedAt = new Date().toISOString();
       const { error: saveError } = await supabaseClient.from('life_states').upsert({
         user_id: user.id,
         data: JSON.parse(JSON.stringify(state)),
-        updated_at: new Date().toISOString()
+        updated_at: updatedAt
       });
       if (saveError) throw saveError;
       if (currentUser?.id !== user.id) return false;
+      remoteUpdatedAt = updatedAt;
     }
 
     localStorage.setItem(LEGACY_MIGRATION, 'true');
@@ -2383,17 +3391,33 @@ const STORAGE = 'life-system-v2';
     if (!user) {
       currentUser = null;
       loadedUserId = null;
+      remoteUpdatedAt = null;
+      syncConflict = null;
       clearTimeout(saveTimer);
+      if (!navigator.onLine) {
+        $('auth-panel').hidden = true;
+        $('app-panel').hidden = false;
+        $('showAuthButton').hidden = false;
+        $('syncStatus').textContent = 'Offline mode · Your workspace is saved on this device.';
+        updateProfileAvatar(null);
+        return;
+      }
       $('app-panel').hidden = true;
       $('auth-panel').hidden = false;
       $('authSignOutButton').hidden = true;
+      $('showAuthButton').hidden = true;
       updateProfileAvatar(null);
       return;
     }
     if (loadedUserId === user.id) return;
     if (loadingUserId === user.id) return;
 
+    if (currentUser?.id !== user.id) {
+      remoteUpdatedAt = null;
+      syncConflict = null;
+    }
     currentUser = user;
+    $('showAuthButton').hidden = true;
     updateProfileAvatar(user);
     loadingUserId = user.id;
     $('app-panel').hidden = true;
@@ -2411,6 +3435,10 @@ const STORAGE = 'life-system-v2';
       console.error('Could not load user data:', error);
       const details = error instanceof Error ? error.message : String(error);
       setAuthMessage(`Could not load your cloud data: ${details}`);
+      $('auth-panel').hidden = true;
+      $('app-panel').hidden = false;
+      $('syncStatus').textContent = 'Cloud data is unavailable. Your local workspace remains open.';
+      $('showAuthButton').hidden = false;
     } finally {
       if (loadingUserId === user.id) loadingUserId = null;
     }
@@ -2428,12 +3456,27 @@ const STORAGE = 'life-system-v2';
     localStorage.setItem(REMEMBER_KEY, String($('rememberMe').checked));
     $('signInButton').disabled = true;
     setAuthMessage('Signing in…');
-    const { error } = await supabaseClient.auth.signInWithPassword({
-      email: $('email').value.trim(),
-      password: $('password').value
-    });
-    $('signInButton').disabled = false;
-    setAuthMessage(error ? error.message : 'Signed in. Loading your workspace…');
+    try {
+      const { data, error } = await supabaseClient.auth.signInWithPassword({
+        email: $('email').value.trim(),
+        password: $('password').value
+      });
+      if (error) {
+        setAuthMessage(error.message);
+        return;
+      }
+      if (!data.session) {
+        setAuthMessage('Sign-in completed without an active session. Please try again.');
+        return;
+      }
+      setAuthMessage('Signed in. Loading your workspace…');
+      await activateSession(data.session);
+    } catch (error) {
+      console.error('Could not sign in:', error);
+      setAuthMessage(`Could not sign in: ${error.message || error}`);
+    } finally {
+      $('signInButton').disabled = false;
+    }
   });
   $('signUpButton').addEventListener('click', async () => {
     if (!supabaseClient) return;
@@ -2441,22 +3484,54 @@ const STORAGE = 'life-system-v2';
     localStorage.setItem(REMEMBER_KEY, String($('rememberMe').checked));
     $('signUpButton').disabled = true;
     setAuthMessage('Creating your account…');
-    const { data, error } = await supabaseClient.auth.signUp({
-      email: $('email').value.trim(),
-      password: $('password').value
-    });
-    $('signUpButton').disabled = false;
-    setAuthMessage(error
-      ? error.message
-      : data.session ? 'Account created. Loading your workspace…' : 'Account created. Check your email to confirm your address.');
+    try {
+      const { data, error } = await supabaseClient.auth.signUp({
+        email: $('email').value.trim(),
+        password: $('password').value
+      });
+      if (error) {
+        setAuthMessage(error.message);
+        return;
+      }
+      if (data.session) {
+        setAuthMessage('Account created. Loading your workspace…');
+        await activateSession(data.session);
+      } else {
+        setAuthMessage('Account created. Check your email to confirm your address.');
+      }
+    } catch (error) {
+      console.error('Could not create an account:', error);
+      setAuthMessage(`Could not create an account: ${error.message || error}`);
+    } finally {
+      $('signUpButton').disabled = false;
+    }
   });
-  $('signOutButton').addEventListener('click', signOut);
   $('authSignOutButton').addEventListener('click', signOut);
 
+  function applySavedAppearance() {
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') || {};
+    } catch (error) {
+      console.warn('Could not read appearance settings:', error);
+    }
+    const theme = ['paper', 'garden', 'night'].includes(saved.theme) ? saved.theme : 'paper';
+    const font = ['friendly', 'classic', 'typewriter'].includes(saved.font) ? saved.font : 'friendly';
+    const textSize = Math.min(20, Math.max(14, Number(saved.textSize) || 16));
+    const sidebarWidth = Math.min(320, Math.max(180, Math.round((Number(saved.sidebarWidth) || 250) / 10) * 10));
+    document.documentElement.dataset.theme = theme;
+    setThemeColor(theme);
+    document.documentElement.dataset.font = font;
+    document.documentElement.style.setProperty('--text-size', `${textSize}px`);
+    document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`);
+  }
+
   async function initializeAuthentication() {
-    initializeAppearance();
+    applySavedAppearance();
     initializePwa();
     initializePomodoro();
+    initializeFinance();
+    initializeJournalDirectory();
     $('todayLabel').textContent = new Date().toLocaleDateString(undefined, { dateStyle: 'medium' });
     $('rememberMe').checked = localStorage.getItem(REMEMBER_KEY) !== 'false';
     applyStateToPage();
@@ -2464,18 +3539,53 @@ const STORAGE = 'life-system-v2';
     if (!supabaseClient) {
       $('signInButton').disabled = true;
       $('signUpButton').disabled = true;
-      setAuthMessage('Add your Supabase project URL and publishable key to supabase-config.js to enable sign-in.');
+      $('auth-panel').hidden = true;
+      $('app-panel').hidden = false;
+      $('syncStatus').textContent = 'Local mode · Supabase is unavailable. Your data is saved on this device.';
       return;
     }
+    await initializeSupabaseAuthentication();
+  }
+
+  async function initializeSupabaseAuthentication() {
+    if (!supabaseClient || supabaseAuthenticationStarted) return;
+    supabaseAuthenticationStarted = true;
+    $('showAuthButton').hidden = false;
+    $('signInButton').disabled = false;
+    $('signUpButton').disabled = false;
     supabaseClient.auth.onAuthStateChange((_event, session) => {
       queueMicrotask(() => { void activateSession(session); });
     });
-    const { data, error } = await supabaseClient.auth.getSession();
-    if (error) {
-      setAuthMessage(error.message);
-      return;
+    try {
+      const { data, error } = await supabaseClient.auth.getSession();
+      if (error) throw error;
+      await activateSession(data.session);
+    } catch (error) {
+      console.error('Could not check the current Supabase session:', error);
+      $('auth-panel').hidden = true;
+      $('app-panel').hidden = false;
+      $('syncStatus').textContent = 'Cloud is unavailable. Your local workspace remains open.';
+      $('showAuthButton').hidden = false;
     }
-    await activateSession(data.session);
   }
+
+  window.addEventListener('supabase-client-ready', () => {
+    if (!supabaseClient) supabaseClient = makeConfiguredSupabaseClient();
+    void initializeSupabaseAuthentication();
+  });
+  window.addEventListener('supabase-client-unavailable', () => {
+    if (supabaseClient) return;
+    $('signInButton').disabled = true;
+    $('signUpButton').disabled = true;
+    if (!$('app-panel').hidden) {
+      $('syncStatus').textContent = 'Local mode · Supabase is unavailable. Your data is saved on this device.';
+    }
+  });
+  $('showAuthButton').addEventListener('click', () => {
+    if (!supabaseClient) return;
+    $('app-panel').hidden = true;
+    $('auth-panel').hidden = false;
+    setAuthMessage('');
+  });
 
   void initializeAuthentication();
