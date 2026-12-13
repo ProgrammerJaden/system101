@@ -1,4 +1,4 @@
-const APP_VERSION = '32';
+const APP_VERSION = '39';
 const CACHE_NAME = `daylight-club-shell-v${APP_VERSION}`;
 const APP_SHELL = [
   './',
@@ -21,6 +21,8 @@ const APP_SHELL = [
   './modules/finance.js',
   './modules/pomodoro.js',
   './modules/profile-stats.js',
+  `./modules/dashboard-view.js?v=${APP_VERSION}`,
+  `./modules/toast.js?v=${APP_VERSION}`,
   `./supabase-config.js?v=${APP_VERSION}`,
   `./manifest.webmanifest?v=${APP_VERSION}`,
   `./daylight-logo.png?v=${APP_VERSION}`,

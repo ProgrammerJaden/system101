@@ -8,12 +8,12 @@
   <title>System101 by Daylight Club</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
-  <link rel="manifest" href="./manifest.webmanifest?v=32">
-  <link rel="icon" href="./daylight-logo.png?v=32" type="image/png">
-  <link rel="stylesheet" href="styles.css?v=32">
+  <link rel="manifest" href="./manifest.webmanifest?v=39">
+  <link rel="icon" href="./daylight-logo.png?v=39" type="image/png">
+  <link rel="stylesheet" href="styles.css?v=39">
   <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" onload="window.dispatchEvent(new Event('supabase-client-ready'))" onerror="window.dispatchEvent(new Event('supabase-client-unavailable'))"></script>
-  <script src="supabase-config.js?v=32"></script>
-  <script type="module" src="script.js?v=32"></script>
+  <script src="supabase-config.js?v=39"></script>
+  <script type="module" src="script.js?v=39"></script>
  </head>
 <body>
   <section id="auth-panel" class="auth-panel" aria-labelledby="auth-title">
@@ -66,7 +66,13 @@
         </a>
       </header>
 
-    <section id="today-page" class="page"><div class="grid today-grid">
+    <section id="today-page" class="page">
+      <div id="todayLayoutToolbar" class="today-layout-toolbar" aria-label="Today dashboard layout controls">
+        <button id="todayLayoutToggle" type="button" class="secondary-button" aria-expanded="false">Customize layout</button>
+        <button id="todayLayoutReset" type="button" class="secondary-button" hidden>Reset layout</button>
+        <span id="todayLayoutHint" class="muted" role="status" aria-live="polite"></span>
+      </div>
+      <div class="grid today-grid">
       <article class="card span-12 today-welcome"><p class="eyebrow">YOUR DAY, AT A GLANCE</p><h2 id="todayGreeting">Good day</h2><p id="todayOverview" class="muted"></p><div class="today-metrics"><div><strong id="todayTaskCount">0</strong><span>open today</span></div><div><strong id="overdueTaskCount">0</strong><span>overdue</span></div><div><strong id="todayEventCount">0</strong><span>events today</span></div></div></article>
       <article class="card span-12 suggestion-card" aria-labelledby="suggestionHeading">
         <div class="toolbar suggestion-toolbar"><div><h2 id="suggestionHeading">A gentle nudge</h2><p class="muted">A few useful next steps, based on your day.</p></div><div class="suggestion-controls"><button id="refreshSuggestions" type="button" class="secondary-button">Refresh</button><button id="dismissSuggestions" type="button" class="text-button">Dismiss for today</button></div></div>

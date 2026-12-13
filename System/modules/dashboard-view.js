@@ -9,15 +9,22 @@
 
 import { iso, addDays } from './shared-utils.js';
 
+let dashboardContext;
+
+export function configureDashboardView(context) {
+  dashboardContext = context;
+}
+
 /**
  * Renders the dashboard suggestion card with suggestions from getDashboardSuggestions.
  * Renders suggestion cards into the dashboardSuggestionList element.
  * Disables the dismiss button if there are no suggestions.
  */
 export function renderDashboardSuggestions() {
+  const { $, getState } = dashboardContext;
   const list = $('dashboardSuggestionList');
   if (!list) return;
-  const suggestions = getDashboardSuggestions(state, new Date(), 3);
+  const suggestions = getDashboardSuggestions(getState(), new Date(), 3);
   if (!suggestions.length) {
     const empty = document.createElement('p');
     empty.className = 'suggestion-empty muted';
@@ -67,6 +74,9 @@ export function renderDashboardSuggestions() {
  * This is the full Today page dashboard rendering.
  */
 export function renderTodayDashboard() {
+  const { $, getState, getToday, toggleTask } = dashboardContext;
+  const state = getState();
+  const today = getToday();
   renderDashboardSuggestions();
   const priority = { High: 0, Medium: 1, Low: 2 };
   const todayTasks = state.tasks.map((task, index) => ({ task, index }))
@@ -253,7 +263,7 @@ export function getDashboardSuggestions(sourceState, now = new Date(), limit = 3
     ...sourceState.goals.map(goal => goal.name),
     ...sourceState.habits.map(habit => habit.name)
   ].flatMap(value => value.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) || [])
-    .filter(word => !['about', 'after', 'again', 'daily', 'every', 'goal', 'habit', 'make', 'more', 'that', 'their', 'this', 'with', 'your'].includes(word))])];
+    .filter(word => !['about', 'after', 'again', 'daily', 'every', 'goal', 'habit', 'make', 'more', 'that', 'their', 'this', 'with', 'your'].includes(word)))];
   const noteRecords = sourceState.notebooks.flatMap(notebook => notebook.pages.flatMap(page => [
     { note: page, notebookName: notebook.name },
     ...page.subpages.map(note => ({ note, notebookName: notebook.name }))
@@ -322,6 +332,9 @@ export function getDashboardSuggestions(sourceState, now = new Date(), limit = 3
  * @param {Object} suggestion - The suggestion object with actionType and targetId
  */
 export function runDashboardSuggestion(suggestion) {
+  const { getState, getToday, save, renderHabits, toggleTask, openNoteById, showPage } = dashboardContext;
+  const state = getState();
+  const today = getToday();
   if (suggestion.actionType === 'complete-habit') {
     const habit = state.habits.find(item => item.id === suggestion.targetId);
     if (habit && !habit.checkins.includes(today)) {
@@ -348,6 +361,9 @@ export function runDashboardSuggestion(suggestion) {
  * @param {Array} ids - Array of suggestion IDs to dismiss
  */
 export function dismissDashboardSuggestions(ids) {
+  const { getState, getToday, save } = dashboardContext;
+  const state = getState();
+  const today = getToday();
   const dismissed = new Set(state.dismissedSuggestions[today] || []);
   ids.forEach(id => dismissed.add(id));
   state.dismissedSuggestions[today] = [...dismissed];

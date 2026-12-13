@@ -73,7 +73,7 @@ function createToastElement(message, { type = 'info', timeout = 5000, dismissibl
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'toast-close';
-    closeBtn ariaLabel = 'Dismiss notification';
+    closeBtn.setAttribute('aria-label', 'Dismiss notification');
     closeBtn.innerHTML = '×';
     closeBtn.style.cssText = `
       background: transparent;
@@ -129,14 +129,13 @@ function injectStyles() {
 export function toast(message, options) {
   injectStyles();
   const toastEl = createToastElement(message, options);
-  const container = document.getElementById('toast-container');
+  let container = document.getElementById('toast-container');
   if (!container) {
-    const containerEl = document.createElement('div');
-    containerEl.id = 'toast-container';
-    containerEl.style.cssText = toastContainerStyle;
-    document.body.appendChild(containerEl);
+    container = document.createElement('div');
+    container.id = 'toast-container';
+    container.style.cssText = toastContainerStyle;
+    document.body.appendChild(container);
   }
-  const container = document.getElementById('toast-container');
   container.appendChild(toastEl);
 }
 

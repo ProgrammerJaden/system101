@@ -9,12 +9,8 @@ import { createNoteSanitizer } from './modules/notes.js';
 import { formatCurrency, getFinancePeriods } from './modules/finance.js';
 import { formatPomodoroTime, getPomodoroDuration } from './modules/pomodoro.js';
 import { getProgressMetrics, renderStats as renderStatsView } from './modules/profile-stats.js';
-import { renderDashboardSuggestions, renderTodayDashboard, getDashboardSuggestions } from './modules/dashboard-view.js';
-import { renderNotesView as renderNotes } from './modules/notes-view.js';
-import { renderFinanceView as renderFinanceUI } from './modules/finance-view.js';
-import { startPomodoro, stopPomodoro, switchPomodoroMode, resetPomodoro, updatePomodoroDisplay } from './modules/pomodoro-controller.js';
-import { renderProfileStatsView } from './modules/profile-stats-view.js';
-import { toast, success, error, warning, info } from './modules/toast.js';
+import { configureDashboardView, renderDashboardSuggestions, renderTodayDashboard } from './modules/dashboard-view.js?v=39';
+import { toast, success, error, warning, info } from './modules/toast.js?v=39';
 
 const STORAGE = 'life-system-v2';
   const LEGACY_MIGRATION = 'life-system-cloud-migrated-v1';
@@ -288,6 +284,16 @@ const APPEARANCE_KEY = 'daylight-club-appearance';
   let pomodoroSoundInterval = null;
   let viewDate = new Date();
   const today = iso(new Date());
+  configureDashboardView({
+    $,
+    getState: () => state,
+    getToday: () => today,
+    toggleTask,
+    renderHabits,
+    save,
+    openNoteById,
+    showPage
+  });
   selectedDate = today;
   let habitViewDate = today;
   let habitFilter = 'all';
@@ -3010,10 +3016,256 @@ const APPEARANCE_KEY = 'daylight-club-appearance';
   function initializePwa() {
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./service-worker.js?v=32')
+        navigator.serviceWorker.register('./service-worker.js?v=39')
           .catch(error => console.warn('Could not register the app service worker:', error));
       });
     }
+  }
+
+  function initializeDashboardLayout() {
+    const grid = document.querySelector('.today-grid');
+    const toolbar = $('todayLayoutToolbar');
+    if (!grid || !toolbar || grid.dataset.layoutInitialized) return;
+    grid.dataset.layoutInitialized = 'true';
+
+    const cardClasses = [
+      'today-welcome',
+      'suggestion-card',
+      'today-priorities-card',
+      'today-overdue-card',
+      'today-upcoming-card',
+      'today-progress-card',
+      'pomodoro-card'
+    ];
+    const cards = [...grid.querySelectorAll(':scope > .card')];
+    cards.forEach(card => {
+      card.dataset.dashboardCard = cardClasses.find(name => card.classList.contains(name));
+    });
+    const cardByKey = new Map(cards.map(card => [card.dataset.dashboardCard, card]));
+    const originalOrder = cards.map(card => card.dataset.dashboardCard);
+    const layoutKey = 'system101-today-layout-v1';
+    const hint = $('todayLayoutHint');
+    const toggle = $('todayLayoutToggle');
+    const reset = $('todayLayoutReset');
+    let savedLayout = {};
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(layoutKey) || '{}');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) savedLayout = saved;
+    } catch (error) {
+      console.warn('Could not read the Today dashboard layout:', error);
+    }
+
+    const persistLayout = () => {
+      const sizes = {};
+      cards.forEach(card => {
+        const size = {};
+        const span = Number(card.style.gridColumn.match(/span\s+(\d+)/)?.[1]);
+        const height = Number.parseInt(card.style.height, 10);
+        if (Number.isInteger(span) && span >= 3 && span <= 12) size.span = span;
+        if (Number.isInteger(height) && height >= 160 && height <= 900) size.height = height;
+        if (Object.keys(size).length) sizes[card.dataset.dashboardCard] = size;
+      });
+
+      try {
+        localStorage.setItem(layoutKey, JSON.stringify({
+          order: [...grid.children].map(card => card.dataset.dashboardCard),
+          sizes
+        }));
+      } catch (error) {
+        console.error('Could not save the Today dashboard layout:', error);
+        hint.textContent = 'Could not save this layout on this device.';
+      }
+    };
+
+    const currentSpan = card => {
+      const inlineSpan = card.style.gridColumn.match(/span\s+(\d+)/)?.[1];
+      if (inlineSpan) return Number(inlineSpan);
+      const computedSpan = getComputedStyle(card).gridColumnStart.match(/span\s+(\d+)/)?.[1];
+      return Number(computedSpan) || 12;
+    };
+
+    const savedOrder = Array.isArray(savedLayout.order)
+      ? [...new Set(savedLayout.order.filter(key => cardByKey.has(key)))]
+      : [];
+    [...savedOrder, ...originalOrder.filter(key => !savedOrder.includes(key))]
+      .forEach(key => grid.appendChild(cardByKey.get(key)));
+
+    if (savedLayout.sizes && typeof savedLayout.sizes === 'object' && !Array.isArray(savedLayout.sizes)) {
+      Object.entries(savedLayout.sizes).forEach(([key, size]) => {
+        const card = cardByKey.get(key);
+        if (!card || !size || typeof size !== 'object') return;
+        if (Number.isInteger(size.span) && size.span >= 3 && size.span <= 12) {
+          card.style.gridColumn = `span ${size.span}`;
+        }
+        if (Number.isInteger(size.height) && size.height >= 160 && size.height <= 900) {
+          card.style.height = `${size.height}px`;
+          card.style.overflow = 'auto';
+        }
+      });
+    }
+
+    const moveCard = (card, direction) => {
+      const currentCards = [...grid.children];
+      const index = currentCards.indexOf(card);
+      const neighbor = currentCards[index + direction];
+      if (!neighbor) return;
+      if (direction < 0) grid.insertBefore(card, neighbor);
+      else grid.insertBefore(neighbor, card);
+      persistLayout();
+      card.querySelector(`[data-layout-move="${direction < 0 ? 'up' : 'down'}"]`).focus();
+    };
+
+    const createToolButton = (text, label, className) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = className;
+      button.textContent = text;
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      return button;
+    };
+
+    let draggedCard = null;
+    cards.forEach(card => {
+      const cardTitle = card.querySelector('h2')?.textContent.trim() || 'dashboard card';
+      const tools = document.createElement('div');
+      tools.className = 'today-card-tools';
+      tools.setAttribute('aria-label', `${cardTitle} layout controls`);
+
+      const dragHandle = createToolButton('↕', `Drag to move ${cardTitle}`, 'today-card-drag');
+      dragHandle.draggable = true;
+      dragHandle.dataset.layoutDrag = 'true';
+      tools.appendChild(dragHandle);
+
+      const moveUp = createToolButton('↑', `Move ${cardTitle} earlier`, 'today-card-move');
+      moveUp.dataset.layoutMove = 'up';
+      moveUp.addEventListener('click', () => moveCard(card, -1));
+      tools.appendChild(moveUp);
+
+      const moveDown = createToolButton('↓', `Move ${cardTitle} later`, 'today-card-move');
+      moveDown.dataset.layoutMove = 'down';
+      moveDown.addEventListener('click', () => moveCard(card, 1));
+      tools.appendChild(moveDown);
+
+      const narrower = createToolButton('−', `Make ${cardTitle} narrower`, 'today-card-size');
+      narrower.addEventListener('click', () => {
+        card.style.gridColumn = `span ${Math.max(3, currentSpan(card) - 1)}`;
+        persistLayout();
+      });
+      tools.appendChild(narrower);
+
+      const wider = createToolButton('+', `Make ${cardTitle} wider`, 'today-card-size');
+      wider.addEventListener('click', () => {
+        card.style.gridColumn = `span ${Math.min(12, currentSpan(card) + 1)}`;
+        persistLayout();
+      });
+      tools.appendChild(wider);
+
+      const attachResizeBehavior = (handle, axes) => {
+        handle.addEventListener('pointerdown', event => {
+          if (window.matchMedia('(max-width: 760px)').matches) return;
+          event.preventDefault();
+          const start = {
+            pointerId: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            span: currentSpan(card),
+            height: card.getBoundingClientRect().height
+          };
+          handle.setPointerCapture(event.pointerId);
+          handle.onpointermove = moveEvent => {
+            if (moveEvent.pointerId !== start.pointerId) return;
+            if (axes.width) {
+              const gap = Number.parseFloat(getComputedStyle(grid).columnGap) || 0;
+              const columnWidth = (grid.clientWidth - gap * 11) / 12;
+              const span = Math.max(3, Math.min(12, start.span
+                + Math.round((moveEvent.clientX - start.x) / columnWidth)));
+              card.style.gridColumn = `span ${span}`;
+            }
+            if (axes.height) {
+              const height = Math.max(160, Math.min(900, Math.round(start.height + moveEvent.clientY - start.y)));
+              card.style.height = `${height}px`;
+              card.style.overflow = 'auto';
+            }
+          };
+          handle.onpointerup = endEvent => {
+            if (endEvent.pointerId !== start.pointerId) return;
+            handle.onpointermove = null;
+            handle.onpointerup = null;
+            handle.onpointercancel = null;
+            persistLayout();
+          };
+          handle.onpointercancel = handle.onpointerup;
+        });
+      };
+
+      const widthHandle = createToolButton('⋮', `Drag the right edge to resize ${cardTitle} width`, 'today-card-resize today-card-resize-width');
+      attachResizeBehavior(widthHandle, { width: true });
+      const heightHandle = createToolButton('⋯', `Drag the bottom edge to resize ${cardTitle} height`, 'today-card-resize today-card-resize-height');
+      attachResizeBehavior(heightHandle, { height: true });
+      const cornerHandle = createToolButton('↘', `Drag the bottom-right corner to resize ${cardTitle}`, 'today-card-resize today-card-resize-corner');
+      attachResizeBehavior(cornerHandle, { width: true, height: true });
+      card.append(tools, widthHandle, heightHandle, cornerHandle);
+
+      card.addEventListener('dragstart', event => {
+        if (!event.target.closest('[data-layout-drag]')) return;
+        draggedCard = card;
+        card.classList.add('is-dashboard-dragging');
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', card.dataset.dashboardCard);
+      });
+      card.addEventListener('dragover', event => {
+        if (!draggedCard || draggedCard === card) return;
+        event.preventDefault();
+        card.classList.add('is-dashboard-drop-target');
+      });
+      card.addEventListener('dragleave', () => card.classList.remove('is-dashboard-drop-target'));
+      card.addEventListener('drop', event => {
+        if (!draggedCard || draggedCard === card) return;
+        event.preventDefault();
+        const bounds = card.getBoundingClientRect();
+        const insertBefore = event.clientY < bounds.top + bounds.height / 2;
+        grid.insertBefore(draggedCard, insertBefore ? card : card.nextElementSibling);
+        card.classList.remove('is-dashboard-drop-target');
+        persistLayout();
+      });
+      card.addEventListener('dragend', () => {
+        draggedCard?.classList.remove('is-dashboard-dragging');
+        draggedCard = null;
+        cards.forEach(item => item.classList.remove('is-dashboard-drop-target'));
+      });
+    });
+
+    toggle.addEventListener('click', () => {
+      const active = grid.classList.toggle('is-customizing');
+      toggle.setAttribute('aria-expanded', String(active));
+      toggle.textContent = active ? 'Done' : 'Customize layout';
+      reset.hidden = !active;
+      hint.textContent = active
+        ? window.matchMedia('(max-width: 760px)').matches
+          ? 'Use the arrows to reorder cards. Layout changes save on this device.'
+          : 'Drag ↕ to move cards. Drag a dotted edge or corner to resize; +/− also adjusts width. Changes save on this device.'
+        : '';
+    });
+
+    reset.addEventListener('click', () => {
+      try {
+        localStorage.removeItem(layoutKey);
+      } catch (error) {
+        console.error('Could not reset the Today dashboard layout:', error);
+        hint.textContent = 'Could not reset the saved layout.';
+        return;
+      }
+      originalOrder.forEach(key => {
+        const card = cardByKey.get(key);
+        card.style.removeProperty('grid-column');
+        card.style.removeProperty('height');
+        card.style.removeProperty('overflow');
+        grid.appendChild(card);
+      });
+      hint.textContent = 'Today layout reset.';
+    });
   }
 
   async function loadUserState(user) {
@@ -3215,6 +3467,7 @@ const APPEARANCE_KEY = 'daylight-club-appearance';
   async function initializeAuthentication() {
     applySavedAppearance();
     initializePwa();
+    initializeDashboardLayout();
     initializePomodoro();
     initializeFinance();
     initializeJournalDirectory();
